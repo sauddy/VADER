@@ -1,6 +1,5 @@
 import torch
 
-
 def get_device():
     has_gpu = torch.cuda.is_available()
     has_mps = torch.backends.mps.is_built()
