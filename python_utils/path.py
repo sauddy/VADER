@@ -1,0 +1,20 @@
+"""
+Setup the canonical paths used by this project
+"""
+
+from pathlib import Path
+
+
+SAVING_DIR = Path(__file__).parent.parent / "result_folder"
+SAVING_DIR.mkdir(parents=True, exist_ok=True)
+
+
+
+############# Path to the data folders ################
+DATA_PATH = Path(__file__).parent.parent.parent/"image_directory_complete"
+LABEL_PATH = Path(__file__).parent.parent.parent/"Exoplanet_disk.csv"
+
+
+# # ######################## Path to the Model and scaler Directory ################
+SAVED_MODEL_PATH = SAVING_DIR / "VAE_Trained_Model/"  ## Path to the indices directory
+SAVED_MODEL_PATH.mkdir(parents=True,exist_ok=True)
