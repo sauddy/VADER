@@ -4,3 +4,4 @@ __pycache__/
 
 # Ignore macOS system files
 .DS_Store
+result_folder
