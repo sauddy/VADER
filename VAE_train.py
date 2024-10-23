@@ -1,38 +1,49 @@
 
-import torch
-import torch.nn as nn
-import torch.optim as optim
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
+import os
 
-from torch.utils.data import Dataset, DataLoader
+import numpy as np
+import torch
+from nn_utils.customer_loader import CustomImageDataset
+from nn_utils.image_transform import TransformPipeline
+from nn_utils.loss import loss_function
+from nn_utils.network import ImprovedVAE
+from python_utils.constant import get_device
+from python_utils.visual import make_grid, show
+from python_utils.path import DATA_PATH, LABEL_PATH, SAVED_MODEL_PATH 
+from torch.optim import Adam
+from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
-import torch
-import torch.nn as nn
 
-from torch.optim import Adam
-import numpy as np
+def train_vae(model, train_loader, test_loader, optimizer, epochs, device, checkpoint_dir= 'checkpoints', save_every=5):
+    start_epoch = 0
+    
+    # Create checkpoint directory if it doesn't exist
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    
+    # Check if a checkpoint exists
+    latest_checkpoint = None
+    checkpoint_files = sorted([f for f in os.listdir(checkpoint_dir) if f.endswith('.pth')])
+    if checkpoint_files:
+        latest_checkpoint = checkpoint_files[-1]
+        checkpoint_path = os.path.join(checkpoint_dir, latest_checkpoint)
+        print(f"Checkpoint found at '{checkpoint_path}', loading model...")
+        checkpoint = torch.load(checkpoint_path,weights_only=False)
+        model.load_state_dict(checkpoint['model_state_dict'])
+        optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+        start_epoch = checkpoint['epoch'] + 1
+        print(f"Model loaded. Resuming training from epoch {start_epoch}...")
 
-from nn_utils.network import ImprovedVAE
-from nn_utils.customer_loader import CustomImageDataset
-from nn_utils.image_transform import TransformPipeline 
-from nn_utils.loss import loss_function
-from python_utils.constant import get_device
-from python_utils.visual import show, make_grid
-
-def train_vae(model, train_loader, test_loader, optimizer, epochs, device):
     model.train()
     latent_means = []
     latent_logvars = []
     labels_list = []
 
-    for epoch in range(epochs):
+    for epoch in range(start_epoch, epochs):
         overall_loss = 0
         num_batches = 0
         print(f"Epoch = {epoch + 1}/{epochs}")
-        
+
         # Training loop with tqdm progress bar
         for batch in tqdm(train_loader, desc="Training", leave=False):
             optimizer.zero_grad()
@@ -48,8 +59,7 @@ def train_vae(model, train_loader, test_loader, optimizer, epochs, device):
 
         average_loss = overall_loss / num_batches
         print(f"Epoch {epoch + 1}/{epochs}, Loss: {average_loss:.6f}")
-        #visualize_examples(x, x_hat, epoch)
-        #TODO: We want to monitor the val and train loss 
+
         # Validation loop
         model.eval()
         with torch.no_grad():
@@ -65,29 +75,38 @@ def train_vae(model, train_loader, test_loader, optimizer, epochs, device):
             val_loss /= val_batches
             print(f"Epoch {epoch + 1}/{epochs}, Validation Loss: {val_loss:.6f}")
         model.train()
-    torch.save(model.state_dict(), 'vae_model.pth')
-    print("VAE model saved successfully!")
 
+        # Save model checkpoint after every 'save_every' epochs
+        if (epoch + 1) % save_every == 0:
+            checkpoint = {
+                'epoch': epoch,
+                'model_state_dict': model.state_dict(),
+                'optimizer_state_dict': optimizer.state_dict(),
+            }
+            checkpoint_path = os.path.join(checkpoint_dir, f'vae_model_epoch_{epoch + 1}.pth')
+            torch.save(checkpoint, checkpoint_path)
+            print(f"Checkpoint saved at '{checkpoint_path}' after epoch {epoch + 1}")
+    
+    print("Training completed. Final model saved successfully!")
     # Save encoder and decoder sep
 
-        # Store latent means, logvars, and labels only during the last epoch
-        if epoch == epochs - 1:
-            for batch in train_loader:
-                x, labels = batch
-                x = x.to(device)
-                with torch.no_grad():
-                    mean, logvar = model.encode(x)
-                latent_means.append(mean.cpu().numpy())
-                latent_logvars.append(logvar.cpu().numpy())
-                labels_list.append(labels.cpu().numpy())
+    # Store latent means, logvars, and labels only during the last epoch
+    if epoch == epochs - 1:
+        for batch in train_loader:
+            x, labels = batch
+            x = x.to(device)
+            with torch.no_grad():
+                mean, logvar = model.encode(x)
+            latent_means.append(mean.cpu().numpy())
+            latent_logvars.append(logvar.cpu().numpy())
+            labels_list.append(labels.cpu().numpy())
 
     # Return the accumulated latent means, logvars, and labels for the last epoch
     latent_means = np.concatenate(latent_means, axis=0)
     latent_logvars = np.concatenate(latent_logvars, axis=0)
     labels_list = np.concatenate(labels_list, axis=0)
-    #TODO We need to add checkpoints for restarting the model runsarately
-    torch.save(model.encoder.state_dict(), 'vae_encoder.pth')
-    torch.save(model.decoder.state_dict(), 'vae_decoder.pth')
+    torch.save(model.encoder.state_dict(), SAVED_MODEL_PATH /'vae_encoder.pth')
+    torch.save(model.decoder.state_dict(), SAVED_MODEL_PATH /'vae_decoder.pth')
     print("Encoder and Decoder parts saved separately!")
 
     return latent_means, latent_logvars, labels_list
@@ -97,10 +116,10 @@ def train_vae(model, train_loader, test_loader, optimizer, epochs, device):
 
 if __name__ == "__main__":
 
-    target_directory = '/Users/sayantanauddy/Documents/Projects/Dpnnet_VAE/image_directory_complete'  # Replace with your target directory path
+    target_directory = DATA_PATH
     # Specify the path to your folder and CSV file
     path = target_directory  # Adjust this path to your dataset folder
-    csv_file = '/Users/sayantanauddy/Documents/Projects/Dpnnet_VAE/Exoplanet_disk.csv'  # Adjust this path to your CSV file
+    csv_file = LABEL_PATH
 
 
     
@@ -116,9 +135,9 @@ if __name__ == "__main__":
 
     #Hyperparameters:
     learning_rate = 1e-3
-    epochs = 2 
-    batch_size = 4  # Adjust based on your GPU/CPU memory
-
+    epochs = 150
+    batch_size = 32  # Adjust based on your GPU/CPU memory
+    saving_checkpoint_int = 10
     # Create DataLoader instances
     train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0)  # Set num_workers to 0
     test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=0)  # Set num_workers to 0
@@ -144,10 +163,13 @@ model = ImprovedVAE(image_channels=3, latent_dim=32).to(device)
 optimizer = Adam(model.parameters(), lr=learning_rate)
 
 # Assuming train_loader and test_loader are defined elsewhere
-latent_means, latent_logvars, labels = train_vae(model, train_loader, test_loader, optimizer, epochs=epochs, device=device)
+latent_means, latent_logvars, labels = train_vae(model, train_loader, test_loader, optimizer, epochs, device, checkpoint_dir= SAVED_MODEL_PATH /'checkpoints', save_every=saving_checkpoint_int)
 
-#TODO: Make a folder where can save the outputs from the runs
+#Folder to save the VAE outputs for later use
+VAE_OUTPUTS = SAVED_MODEL_PATH/ "VAE_outputs/"  
+VAE_OUTPUTS.mkdir(parents=True,exist_ok=True)
+
 # Saving latent means and variances to disk
-np.save('latent_means.npy', latent_means)
-np.save('latent_logvars.npy', latent_logvars)
-np.save('labels.npy', labels)
+np.save(VAE_OUTPUTS / 'latent_means.npy', latent_means)
+np.save(VAE_OUTPUTS /'latent_logvars.npy', latent_logvars)
+np.save(VAE_OUTPUTS / 'labels.npy', labels)
