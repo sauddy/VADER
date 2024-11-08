@@ -56,3 +56,68 @@ class ImprovedVAE(nn.Module):
         z = self.reparameterization(mean, logvar)
         x_hat = self.decode(z)
         return x_hat, mean, logvar
+    
+
+class VAE_DPNNET(nn.Module):
+    def __init__(self, config):
+        super(ImprovedVAE, self).__init__()
+
+        image_channels = config.get("image_channels", 3)
+        latent_dim = config["latent_dim"]
+        num_layers = config["num_layers"]
+
+        # Encoder
+        encoder_layers = []
+        in_channels = image_channels
+        for i in range(num_layers):
+            out_channels = 64 * (2 ** i)
+            encoder_layers.append(nn.Conv2d(in_channels, out_channels, kernel_size=4, stride=2, padding=1))
+            encoder_layers.append(nn.ReLU())
+            in_channels = out_channels
+
+        self.encoder = nn.Sequential(*encoder_layers)
+        
+        # Calculate flattened size based on number of layers
+        self.flattened_size = out_channels * (256 // (2 ** num_layers)) ** 2
+
+        # Latent vectors mu and logvar
+        self.fc_mu = nn.Linear(self.flattened_size, latent_dim)
+        self.fc_var = nn.Linear(self.flattened_size, latent_dim)
+
+        # Decoder
+        self.decoder_input = nn.Linear(latent_dim, self.flattened_size)
+
+        decoder_layers = []
+        for i in range(num_layers - 1, -1, -1):
+            out_channels = 64 * (2 ** i)
+            decoder_layers.append(nn.ConvTranspose2d(in_channels, out_channels, kernel_size=4, stride=2, padding=1))
+            decoder_layers.append(nn.ReLU())
+            in_channels = out_channels
+
+        decoder_layers.append(nn.ConvTranspose2d(in_channels, image_channels, kernel_size=4, stride=2, padding=1))
+        decoder_layers.append(nn.Sigmoid())
+
+        self.decoder = nn.Sequential(*decoder_layers)
+
+    def encode(self, x):
+        x = self.encoder(x)
+        x = torch.flatten(x, start_dim=1)
+        mean = self.fc_mu(x)
+        logvar = self.fc_var(x)
+        return mean, logvar
+
+    def reparameterization(self, mean, logvar):
+        std = torch.exp(0.5 * logvar)
+        epsilon = torch.randn_like(std)
+        return mean + epsilon * std
+
+    def decode(self, z):
+        z = self.decoder_input(z)
+        z = z.view(-1, 64 * (2 ** (self.config["num_layers"] - 1)), 32 // (2 ** (self.config["num_layers"] - 1)), 32 // (2 ** (self.config["num_layers"] - 1)))
+        return self.decoder(z)
+
+    def forward(self, x):
+        mean, logvar = self.encode(x)
+        z = self.reparameterization(mean, logvar)
+        x_hat = self.decode(z)
+        return x_hat, mean, logvar
