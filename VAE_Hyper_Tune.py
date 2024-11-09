@@ -1,53 +1,64 @@
-
+import argparse
 import os
 import platform
-import argparse
+import tempfile
+from pathlib import Path
+
 import numpy as np
 import psutil
-import torch
 import ray
 import ray.data
+import torch
+from nn_utils.customer_loader import CustomImageDataset
+from nn_utils.image_transform import TransformPipeline
+from nn_utils.loss import loss_function
+from nn_utils.network import ImprovedVAE
+from python_utils.path import DATA_PATH, LABEL_PATH, SAVED_MODEL_PATH
+
+# from python_utils.constant import get_device
+from python_utils.visual import make_grid, show
 from ray import train, tune
 from ray.train import Checkpoint
 from ray.tune.schedulers.pb2 import PB2  # PopulationBasedTraining
 from torch.optim import Adam
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
-from pathlib import Path
-import tempfile
-
-from nn_utils.customer_loader import CustomImageDataset
-from nn_utils.image_transform import TransformPipeline
-from nn_utils.loss import loss_function
-from nn_utils.network import ImprovedVAE
-from python_utils.path import DATA_PATH, LABEL_PATH, SAVED_MODEL_PATH
-# from python_utils.constant import get_device
-from python_utils.visual import make_grid, show
-
-
 
 
 def train_vae(config):
 
     # Create the dataset
     transform = TransformPipeline()
-    dataset = CustomImageDataset(base_dir=DATA_PATH, csv_file=LABEL_PATH, transform=transform)
+    dataset = CustomImageDataset(
+        base_dir=DATA_PATH, csv_file=LABEL_PATH, transform=transform
+    )
 
     # Split dataset into train and test sets
     train_size = int(0.9 * len(dataset))
     test_size = len(dataset) - train_size
-    train_dataset, test_dataset = torch.utils.data.random_split(dataset, [train_size, test_size])
-
+    train_dataset, test_dataset = torch.utils.data.random_split(
+        dataset, [train_size, test_size]
+    )
 
     # #Hyperparameters:
     # learning_rate = 1e-3
     epochs = 5
     # batch_size = 32  # Adjust based on your GPU/CPU memory
-    
+
     # Create DataLoader instances
-    train_loader = DataLoader(train_dataset, batch_size=config.get("batch_size", 32), shuffle=True, num_workers=0)  # Set num_workers to 0
-    test_loader = DataLoader(test_dataset, batch_size=config.get("batch_size", 32), shuffle=False, num_workers=0)  # Set num_workers to 0
-    
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=config.get("batch_size", 32),
+        shuffle=True,
+        num_workers=0,
+    )  # Set num_workers to 0
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=config.get("batch_size", 32),
+        shuffle=False,
+        num_workers=0,
+    )  # Set num_workers to 0
+
     # ### Device Configuration
     # device = get_device()
 
@@ -81,9 +92,9 @@ def train_vae(config):
         # Note: Make sure to increment the checkpointed step by 1 to get the current step.
         last_step = checkpoint_dict["epoch"]
         step = last_step + 1
-    
+
     while True:
-        model.train()        
+        model.train()
         epoch_steps = 0
         train_loss_epoch = 0
         # Training loop with tqdm progress bar
@@ -98,10 +109,9 @@ def train_vae(config):
             loss.backward()
             optimizer.step()
 
-            train_loss_epoch  += loss.item()
-    
+            train_loss_epoch += loss.item()
 
-        train_loss = train_loss_epoch  / epoch_steps
+        train_loss = train_loss_epoch / epoch_steps
         train_losses.append(train_loss)
 
         # Validation loop
@@ -121,8 +131,8 @@ def train_vae(config):
             metrics = {"val_mse": val_loss, "train_mse": train_loss}
             val_losses.append(val_loss)
             print(
-                    f"Epoch_steps {step}, Train Loss: {train_losses[-1]:.3e}, Val Loss: {val_losses[-1]:.3e}"
-                )
+                f"Epoch_steps {step}, Train Loss: {train_losses[-1]:.3e}, Val Loss: {val_losses[-1]:.3e}"
+            )
         # model.train()
 
         # Save model checkpoint after every 'save_every' epochs
@@ -145,13 +155,9 @@ def train_vae(config):
         train_loss_epoch = 0
         epoch_steps = 0
         step += 1
-    
+
     # print("Training completed. Final model saved successfully!")
     # Save encoder and decoder sep
-
-    
-
-
 
 
 if __name__ == "__main__":
@@ -198,9 +204,8 @@ if __name__ == "__main__":
     parser.add_argument("--use-cached-dataset", action="store_true", default=False)
     args = parser.parse_args()
 
-
     ## Currently hardcoded to run on multiple cpus
-    num_cores = psutil.cpu_count()-2
+    num_cores = psutil.cpu_count() - 2
     torch.set_num_threads(num_cores // args.concurrency)
     # device = "cpu"
     ## Device Configuration
@@ -218,7 +223,7 @@ if __name__ == "__main__":
     print(f"GPU Availability      : {'AVAILABLE' if has_gpu else 'NOT AVAILABLE'}")
     print(f"MPS (Apple Metal)     : {'AVAILABLE' if has_mps else 'NOT AVAILABLE'}")
     print(f"Target Device         : {device}")
-    
+
     if ray.is_initialized():
         ray.shutdown()
     ray.init()
@@ -277,12 +282,11 @@ if __name__ == "__main__":
     print(f"{best_result.checkpoint=}")
     print(f"{best_result.metrics=}")
 
-
     # # Assuming train_loader and test_loader are defined elsewhere
     # latent_means, latent_logvars, labels = train_vae()
 
     # #Folder to save the VAE outputs for later use
-    # VAE_OUTPUTS = SAVED_MODEL_PATH/ "VAE_outputs/"  
+    # VAE_OUTPUTS = SAVED_MODEL_PATH/ "VAE_outputs/"
     # VAE_OUTPUTS.mkdir(parents=True,exist_ok=True)
 
     # # Saving latent means and variances to disk
