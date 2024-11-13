@@ -98,8 +98,8 @@ def train_vae(config):
         epoch_steps = 0
         train_loss_epoch = 0
         # Training loop with tqdm progress bar
-        # for batch in tqdm(train_loader, desc="Training", leave=False):
-        for index, batch in enumerate(train_loader):
+        for batch in tqdm(train_loader, desc="Training", leave=False):
+        # for index, batch in enumerate(train_loader):
             epoch_steps += 1
             optimizer.zero_grad()
             x, labels = batch
@@ -119,8 +119,8 @@ def train_vae(config):
         with torch.no_grad():
             val_loss = 0
             val_batches = 0
-            # for batch in tqdm(test_loader, desc="Validating", leave=False):
-            for index, batch in enumerate(test_loader):
+            for batch in tqdm(test_loader, desc="Validating", leave=False):
+            # for index, batch in enumerate(test_loader):
                 x, labels = batch
                 x = x.to(device)
                 x_hat, mean, logvar = model(x)
@@ -131,7 +131,7 @@ def train_vae(config):
             metrics = {"val_mse": val_loss, "train_mse": train_loss}
             val_losses.append(val_loss)
             print(
-                f"Epoch_steps {step}, Train Loss: {train_losses[-1]:.3e}, Val Loss: {val_losses[-1]:.3e}"
+                f"Epoch_steps {epoch_steps}, Train Loss: {train_losses[-1]:.3e}, Val Loss: {val_losses[-1]:.3e}"
             )
         # model.train()
 
@@ -207,6 +207,7 @@ if __name__ == "__main__":
     ## Currently hardcoded to run on multiple cpus
     num_cores = psutil.cpu_count() - 2
     torch.set_num_threads(num_cores // args.concurrency)
+   
     # device = "cpu"
     ## Device Configuration
     has_gpu = torch.cuda.is_available()
@@ -218,12 +219,14 @@ if __name__ == "__main__":
     )
     # ## Hard coded at the moment to use multiple cpus
     # device = "cpu"
+     # Get number of GPUs available
+    gpu_count = torch.cuda.device_count() if has_gpu else 0
     print(f"Python Platform: {platform.platform()}")
     print(f"PyTorch Version: {torch.__version__}")
     print(f"GPU Availability      : {'AVAILABLE' if has_gpu else 'NOT AVAILABLE'}")
     print(f"MPS (Apple Metal)     : {'AVAILABLE' if has_mps else 'NOT AVAILABLE'}")
     print(f"Target Device         : {device}")
-
+    print(f"Number of GPUs        : {gpu_count}")
     if ray.is_initialized():
         ray.shutdown()
     ray.init()
@@ -234,14 +237,14 @@ if __name__ == "__main__":
         tuner = tune.Tuner.restore(
             str(checkpoint_path),
             tune.with_resources(
-                train_vae, resources={"cpu": num_cores // args.concurrency}
+                train_vae, resources={"cpu": num_cores // args.concurrency, "gpu": 1}
             ),
             resume_errored=True,
         )
     else:
         tuner = tune.Tuner(
             tune.with_resources(
-                train_vae, resources={"cpu": num_cores // args.concurrency}
+                train_vae, resources={"cpu": num_cores // args.concurrency, "gpu": 1}
             ),
             run_config=train.RunConfig(
                 name=args.experiment,
@@ -256,7 +259,7 @@ if __name__ == "__main__":
                     perturbation_interval=args.perturb_interval,
                     hyperparam_bounds={
                         "learning_rate": [1e-5, 1e-2],
-                        "batch_size": [12, 32],
+                        "batch_size": [32, 64],
                         # "dropout": [0.01, 0.5],
                         # "weight_decay": [1e-8, 1e-6],
                     },
@@ -266,7 +269,7 @@ if __name__ == "__main__":
             ),
             param_space={
                 "learning_rate": tune.uniform(1e-5, 1e-2),
-                "batch_size": tune.qrandint(12, 24, 4),
+                "batch_size": tune.qrandint(32, 64, 4),
                 # "dropout": tune.uniform(0.01, 0.5),
                 # "weight_decay": tune.uniform(1e-8, 1e-6),
                 "checkpoint_interval": args.perturb_interval,
