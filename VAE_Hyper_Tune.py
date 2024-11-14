@@ -21,7 +21,7 @@ from ray import train, tune
 from ray.train import Checkpoint
 from ray.tune.schedulers.pb2 import PB2  # PopulationBasedTraining
 from torch.optim import Adam
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, random_split
 from tqdm import tqdm
 
 
@@ -33,11 +33,14 @@ def train_vae(config):
         base_dir=DATA_PATH, csv_file=LABEL_PATH, transform=transform
     )
 
-    # Split dataset into train and test sets
-    train_size = int(0.9 * len(dataset))
-    test_size = len(dataset) - train_size
-    train_dataset, test_dataset = torch.utils.data.random_split(
-        dataset, [train_size, test_size]
+    # Define sizes for train, validation, and test splits
+    train_size = int(0.2 * len(dataset))  # 80% for training
+    val_size = int(0.1 * len(dataset))  # 10% for validation
+    test_size = len(dataset) - train_size - val_size  # remaining 10% for testing
+
+    # Split dataset
+    train_dataset, val_dataset, test_dataset = random_split(
+        dataset, [train_size, val_size, test_size]
     )
 
     # #Hyperparameters:
@@ -51,16 +54,14 @@ def train_vae(config):
         batch_size=config.get("batch_size", 32),
         shuffle=True,
         num_workers=0,
-    )  # Set num_workers to 0
-    test_loader = DataLoader(
-        test_dataset,
+    )
+
+    val_loader = DataLoader(
+        val_dataset,
         batch_size=config.get("batch_size", 32),
         shuffle=False,
         num_workers=0,
-    )  # Set num_workers to 0
-
-    # ### Device Configuration
-    # device = get_device()
+    )
 
     # Initialize the model and send to device
     model = ImprovedVAE(image_channels=3, latent_dim=32).to(device)
@@ -69,7 +70,7 @@ def train_vae(config):
     optimizer = Adam(model.parameters(), config.get("learning_rate", 1e-5))
 
     # model = VAE_DPNNET(config)
-    start_epoch = 0
+
     train_losses = []
     val_losses = []
     # If `train.get_ch
@@ -78,61 +79,73 @@ def train_vae(config):
         with checkpoint.as_directory() as checkpoint_dir:
             checkpoint_dict = torch.load(os.path.join(checkpoint_dir, "checkpoint.pt"))
 
-        # Load model state and iteration step from checkpoint.
+        # Load model and optimizer states
         model.load_state_dict(checkpoint_dict["model_state_dict"])
-        # Load optimizer state (needed since we're using momentum),
-        # then set the `lr` and `momentum` according to the config.
         optimizer.load_state_dict(checkpoint_dict["optimizer_state_dict"])
+
+        # Adjust optimizer parameters if specified in config
         for param_group in optimizer.param_groups:
             if "learning_rate" in config:
                 param_group["learning_rate"] = config["learning_rate"]
             if "weight_decay" in optimizer.param_groups:
                 param_group["weight_decay"] = config["weight_decay"]
 
-        # Note: Make sure to increment the checkpointed step by 1 to get the current step.
-        last_step = checkpoint_dict["epoch"]
-        step = last_step + 1
+        # Initialize step from checkpoint
+        step = checkpoint_dict["epoch"] + 1
+    else:
+        step = 0
 
     while True:
         model.train()
-        epoch_steps = 0
+        train_epoch_steps = 0
         train_loss_epoch = 0
         # Training loop with tqdm progress bar
         for batch in tqdm(train_loader, desc="Training", leave=False):
-        # for index, batch in enumerate(train_loader):
-            epoch_steps += 1
+            # for index, batch in enumerate(train_loader):
+
             optimizer.zero_grad()
             x, labels = batch
             x = x.to(device)
+
+            # Forward pass
             x_hat, mean, logvar = model(x)
             loss = loss_function(x, x_hat, mean, logvar)
+
+            # Backward pass and optimize
             loss.backward()
             optimizer.step()
 
             train_loss_epoch += loss.item()
+            train_epoch_steps += 1
 
-        train_loss = train_loss_epoch / epoch_steps
+        train_loss = train_loss_epoch / train_epoch_steps
         train_losses.append(train_loss)
 
         # Validation loop
         model.eval()
         with torch.no_grad():
             val_loss = 0
-            val_batches = 0
-            for batch in tqdm(test_loader, desc="Validating", leave=False):
-            # for index, batch in enumerate(test_loader):
+            val_epoch_steps = 0
+            for batch in tqdm(val_loader, desc="Validating", leave=False):
+                # for index, batch in enumerate(test_loader):
                 x, labels = batch
                 x = x.to(device)
+
+                # Forward Pass
                 x_hat, mean, logvar = model(x)
                 loss = loss_function(x, x_hat, mean, logvar)
                 val_loss += loss.item()
-                val_batches += 1
-            val_loss /= val_batches
-            metrics = {"val_mse": val_loss, "train_mse": train_loss}
+                val_epoch_steps += 1
+
+            val_loss /= val_epoch_steps
             val_losses.append(val_loss)
+
+            metrics = {"val_mse": val_loss, "train_mse": train_loss}
+
             print(
-                f"Epoch_steps {epoch_steps}, Train Loss: {train_losses[-1]:.3e}, Val Loss: {val_losses[-1]:.3e}"
+                f"Step {step}, Train Loss: {train_losses[-1]:.3e}, Val Loss: {val_losses[-1]:.3e}"
             )
+
         # model.train()
 
         # Save model checkpoint after every 'save_every' epochs
@@ -152,8 +165,7 @@ def train_vae(config):
                 train.report(metrics, checkpoint=Checkpoint.from_directory(tmpdir))
         else:
             train.report(metrics)
-        train_loss_epoch = 0
-        epoch_steps = 0
+
         step += 1
 
     # print("Training completed. Final model saved successfully!")
@@ -207,8 +219,7 @@ if __name__ == "__main__":
     ## Currently hardcoded to run on multiple cpus
     num_cores = psutil.cpu_count() - 2
     torch.set_num_threads(num_cores // args.concurrency)
-   
-    # device = "cpu"
+
     ## Device Configuration
     has_gpu = torch.cuda.is_available()
     has_mps = torch.backends.mps.is_built()
@@ -217,9 +228,11 @@ if __name__ == "__main__":
         if torch.backends.mps.is_built()
         else "cuda:0" if torch.cuda.is_available() else "cpu"
     )
+
     # ## Hard coded at the moment to use multiple cpus
     # device = "cpu"
-     # Get number of GPUs available
+
+    # Get number of GPUs available
     gpu_count = torch.cuda.device_count() if has_gpu else 0
     print(f"Python Platform: {platform.platform()}")
     print(f"PyTorch Version: {torch.__version__}")
@@ -237,18 +250,25 @@ if __name__ == "__main__":
         tuner = tune.Tuner.restore(
             str(checkpoint_path),
             tune.with_resources(
-                train_vae, resources={"cpu": num_cores // args.concurrency, "gpu": 1}
+                train_vae,
+                resources={
+                    "cpu": num_cores // args.concurrency,
+                    "gpu": 1 if device.startswith("cuda") else 0,
+                },
             ),
             resume_errored=True,
         )
     else:
         tuner = tune.Tuner(
             tune.with_resources(
-                train_vae, resources={"cpu": num_cores // args.concurrency, "gpu": 1}
+                train_vae,
+                resources={
+                    "cpu": num_cores // args.concurrency,
+                    "gpu": 1 if device.startswith("cuda") else 0,
+                },
             ),
             run_config=train.RunConfig(
                 name=args.experiment,
-                # stop=lambda _, result: result["training_iteration"] >= args.max_epochs,
                 stop={"training_iteration": args.max_epochs},
             ),
             tune_config=tune.TuneConfig(
