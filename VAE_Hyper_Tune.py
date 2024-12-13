@@ -9,10 +9,12 @@ import psutil
 import ray
 import ray.data
 import torch
+import torch.nn as nn
 from nn_utils.customer_loader import CustomImageDataset
 from nn_utils.image_transform import TransformPipeline
 from nn_utils.loss import loss_function
-from nn_utils.network import ImprovedVAE
+
+# from nn_utils.network import VAE_DPNNET, ImprovedVAE
 from python_utils.path import DATA_PATH, LABEL_PATH, SAVED_MODEL_PATH
 
 # from python_utils.constant import get_device
@@ -23,6 +25,86 @@ from ray.tune.schedulers.pb2 import PB2  # PopulationBasedTraining
 from torch.optim import Adam
 from torch.utils.data import DataLoader, random_split
 from tqdm import tqdm
+
+
+class VAE_DPNNET(nn.Module):
+    def __init__(self, config):
+        super(VAE_DPNNET, self).__init__()
+
+        self.image_channels = 3
+        self.latent_dim = config.get("latent_dim", 32)
+        self.num_layers = config.get("num_layers", 3)
+
+        # Encoder
+        encoder_layers = []
+        in_channels = self.image_channels
+        for i in range(self.num_layers):
+            out_channels = 64 * (2**i)
+            encoder_layers.append(
+                nn.Conv2d(in_channels, out_channels, kernel_size=4, stride=2, padding=1)
+            )
+            encoder_layers.append(nn.ReLU())
+            in_channels = out_channels
+
+        self.encoder = nn.Sequential(*encoder_layers)
+
+        # Calculate flattened size based on image size and num_layers
+        self.flattened_size = out_channels * (256 // (2**self.num_layers)) ** 2
+
+        # Latent vectors mu and logvar
+        self.fc_mu = nn.Linear(self.flattened_size, self.latent_dim)
+        self.fc_var = nn.Linear(self.flattened_size, self.latent_dim)
+
+        # Decoder
+        self.decoder_input = nn.Linear(self.latent_dim, self.flattened_size)
+
+        decoder_layers = []
+        in_channels = (
+            out_channels  # Start with the output channels from the encoder's last layer
+        )
+        for i in range(self.num_layers - 1, -1, -1):
+            out_channels = 64 * (2**i)
+            decoder_layers.append(
+                nn.ConvTranspose2d(
+                    in_channels, out_channels, kernel_size=4, stride=2, padding=1
+                )
+            )
+            decoder_layers.append(nn.ReLU())
+            in_channels = out_channels
+
+        decoder_layers.append(
+            nn.ConvTranspose2d(
+                in_channels, self.image_channels, kernel_size=4, stride=2, padding=1
+            )
+        )
+        decoder_layers.append(nn.Sigmoid())
+
+        self.decoder = nn.Sequential(*decoder_layers)
+
+    def encode(self, x):
+        x = self.encoder(x)
+        x = torch.flatten(x, start_dim=1)
+        mean = self.fc_mu(x)
+        logvar = self.fc_var(x)
+        return mean, logvar
+
+    def reparameterization(self, mean, logvar):
+        std = torch.exp(0.5 * logvar)
+        epsilon = torch.randn_like(std)
+        return mean + epsilon * std
+
+    def decode(self, z):
+        z = self.decoder_input(z)
+        # Reshape z to the correct size based on the encoder output dimensions
+        H = W = 256 // (2**self.num_layers)  # Adjust based on the input size of 256
+        z = z.view(-1, 64 * (2 ** (self.num_layers - 1)), H, W)
+        return self.decoder(z)
+
+    def forward(self, x):
+        mean, logvar = self.encode(x)
+        z = self.reparameterization(mean, logvar)
+        x_hat = self.decode(z)
+        return x_hat, mean, logvar
 
 
 def train_vae(config):
@@ -43,11 +125,6 @@ def train_vae(config):
         dataset, [train_size, val_size, test_size]
     )
 
-    # #Hyperparameters:
-    # learning_rate = 1e-3
-    epochs = 5
-    # batch_size = 32  # Adjust based on your GPU/CPU memory
-
     # Create DataLoader instances
     train_loader = DataLoader(
         train_dataset,
@@ -64,12 +141,11 @@ def train_vae(config):
     )
 
     # Initialize the model and send to device
-    model = ImprovedVAE(image_channels=3, latent_dim=32).to(device)
+    # model = ImprovedVAE(image_channels=3, latent_dim=32).to(device)
+    model = VAE_DPNNET(config).to(device)
 
     # Optimizer setup
     optimizer = Adam(model.parameters(), config.get("learning_rate", 1e-5))
-
-    # model = VAE_DPNNET(config)
 
     train_losses = []
     val_losses = []
@@ -280,8 +356,8 @@ if __name__ == "__main__":
                     hyperparam_bounds={
                         "learning_rate": [1e-5, 1e-2],
                         "batch_size": [32, 64],
-                        # "dropout": [0.01, 0.5],
-                        # "weight_decay": [1e-8, 1e-6],
+                        "latent_dim": [12, 48],
+                        "num_layers": [2, 4],
                     },
                 ),
                 num_samples=args.population_size,  # can be hardcoded to the number of trial or some multiple of population_size
@@ -290,8 +366,8 @@ if __name__ == "__main__":
             param_space={
                 "learning_rate": tune.uniform(1e-5, 1e-2),
                 "batch_size": tune.qrandint(32, 64, 4),
-                # "dropout": tune.uniform(0.01, 0.5),
-                # "weight_decay": tune.uniform(1e-8, 1e-6),
+                "latent_dim": tune.qrandint(12, 32, 4),
+                "num_layers": tune.qrandint(2, 4, 1),
                 "checkpoint_interval": args.perturb_interval,
             },
         )
