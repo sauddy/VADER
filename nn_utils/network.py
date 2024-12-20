@@ -75,15 +75,18 @@ class VAE_DPNNET(nn.Module):
     def __init__(self, config):
         super(VAE_DPNNET, self).__init__()
 
+        # Image channels and other constants
         self.image_channels = 3
-        self.latent_dim = config.get("latent_dim", 32)
-        self.num_layers = config.get("num_layers", 3)
+        self.base_channels = config["base_channels"]  # Now a hyperparameter
+        self.input_size = 256  # Image size (assumed square image)
+        self.latent_dim = config["latent_dim"]
+        self.num_layers = config["num_layers"]
 
         # Encoder
         encoder_layers = []
         in_channels = self.image_channels
         for i in range(self.num_layers):
-            out_channels = 64 * (2**i)
+            out_channels = self.base_channels * (2**i)
             encoder_layers.append(
                 nn.Conv2d(in_channels, out_channels, kernel_size=4, stride=2, padding=1)
             )
@@ -92,22 +95,34 @@ class VAE_DPNNET(nn.Module):
 
         self.encoder = nn.Sequential(*encoder_layers)
 
-        # Calculate flattened size based on image size and num_layers
-        self.flattened_size = out_channels * (256 // (2**self.num_layers)) ** 2
+        # Calculate flattened size based on image size (256x256) and num_layers
+        self.flattened_size = (
+            out_channels * (self.input_size // (2**self.num_layers)) ** 2
+        )
 
         # Latent vectors mu and logvar
         self.fc_mu = nn.Linear(self.flattened_size, self.latent_dim)
         self.fc_var = nn.Linear(self.flattened_size, self.latent_dim)
 
-        # Decoder
-        self.decoder_input = nn.Linear(self.latent_dim, self.flattened_size)
+        # Decoder input layer to reshape latent vector z into appropriate size
+        self.decoder_input = nn.Linear(
+            self.latent_dim,
+            self.base_channels
+            * (2 ** (self.num_layers - 1))
+            * (self.input_size // (2**self.num_layers)) ** 2,
+        )
+
+        # Initialize spatial size for decoder
+        current_spatial_size = self.input_size // (2**self.num_layers)
 
         decoder_layers = []
-        in_channels = (
-            out_channels  # Start with the output channels from the encoder's last layer
-        )
-        for i in range(self.num_layers - 1, -1, -1):
-            out_channels = 64 * (2**i)
+        in_channels = self.base_channels * (
+            2 ** (self.num_layers - 1)
+        )  # Match encoder's final out_channels
+
+        # Build upsampling layers to match the number of encoder layers
+        for i in range(self.num_layers - 1, 0, -1):
+            out_channels = self.base_channels * (2 ** (i - 1))
             decoder_layers.append(
                 nn.ConvTranspose2d(
                     in_channels, out_channels, kernel_size=4, stride=2, padding=1
@@ -115,7 +130,9 @@ class VAE_DPNNET(nn.Module):
             )
             decoder_layers.append(nn.ReLU())
             in_channels = out_channels
+            current_spatial_size *= 2
 
+        # Final layer to match input image dimensions
         decoder_layers.append(
             nn.ConvTranspose2d(
                 in_channels, self.image_channels, kernel_size=4, stride=2, padding=1
@@ -123,6 +140,8 @@ class VAE_DPNNET(nn.Module):
         )
         decoder_layers.append(nn.Sigmoid())
 
+        # Final spatial size check
+        current_spatial_size *= 2
         self.decoder = nn.Sequential(*decoder_layers)
 
     def encode(self, x):
@@ -135,13 +154,17 @@ class VAE_DPNNET(nn.Module):
     def reparameterization(self, mean, logvar):
         std = torch.exp(0.5 * logvar)
         epsilon = torch.randn_like(std)
-        return mean + epsilon * std
+        z = mean + epsilon * std
+        return z
 
     def decode(self, z):
-        z = self.decoder_input(z)
-        # Reshape z to the correct size based on the encoder output dimensions
-        H = W = 256 // (2**self.num_layers)  # Adjust based on the input size of 256
-        z = z.view(-1, 64 * (2 ** (self.num_layers - 1)), H, W)
+        z = self.decoder_input(z)  # Use the decoder_input layer here
+        z = z.view(
+            -1,
+            self.base_channels * (2 ** (self.num_layers - 1)),
+            self.input_size // (2**self.num_layers),
+            self.input_size // (2**self.num_layers),
+        )
         return self.decoder(z)
 
     def forward(self, x):

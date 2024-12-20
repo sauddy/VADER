@@ -4,17 +4,14 @@ import platform
 import tempfile
 from pathlib import Path
 
-import numpy as np
 import psutil
 import ray
 import ray.data
 import torch
-import torch.nn as nn
 from nn_utils.customer_loader import CustomImageDataset
 from nn_utils.image_transform import TransformPipeline
 from nn_utils.loss import loss_function
-
-# from nn_utils.network import VAE_DPNNET, ImprovedVAE
+from nn_utils.network import VAE_DPNNET
 from python_utils.path import DATA_PATH, LABEL_PATH, SAVED_MODEL_PATH
 
 # from python_utils.constant import get_device
@@ -25,86 +22,6 @@ from ray.tune.schedulers.pb2 import PB2  # PopulationBasedTraining
 from torch.optim import Adam
 from torch.utils.data import DataLoader, random_split
 from tqdm import tqdm
-
-
-class VAE_DPNNET(nn.Module):
-    def __init__(self, config):
-        super(VAE_DPNNET, self).__init__()
-
-        self.image_channels = 3
-        self.latent_dim = config.get("latent_dim", 32)
-        self.num_layers = config.get("num_layers", 3)
-
-        # Encoder
-        encoder_layers = []
-        in_channels = self.image_channels
-        for i in range(self.num_layers):
-            out_channels = 64 * (2**i)
-            encoder_layers.append(
-                nn.Conv2d(in_channels, out_channels, kernel_size=4, stride=2, padding=1)
-            )
-            encoder_layers.append(nn.ReLU())
-            in_channels = out_channels
-
-        self.encoder = nn.Sequential(*encoder_layers)
-
-        # Calculate flattened size based on image size and num_layers
-        self.flattened_size = out_channels * (256 // (2**self.num_layers)) ** 2
-
-        # Latent vectors mu and logvar
-        self.fc_mu = nn.Linear(self.flattened_size, self.latent_dim)
-        self.fc_var = nn.Linear(self.flattened_size, self.latent_dim)
-
-        # Decoder
-        self.decoder_input = nn.Linear(self.latent_dim, self.flattened_size)
-
-        decoder_layers = []
-        in_channels = (
-            out_channels  # Start with the output channels from the encoder's last layer
-        )
-        for i in range(self.num_layers - 1, -1, -1):
-            out_channels = 64 * (2**i)
-            decoder_layers.append(
-                nn.ConvTranspose2d(
-                    in_channels, out_channels, kernel_size=4, stride=2, padding=1
-                )
-            )
-            decoder_layers.append(nn.ReLU())
-            in_channels = out_channels
-
-        decoder_layers.append(
-            nn.ConvTranspose2d(
-                in_channels, self.image_channels, kernel_size=4, stride=2, padding=1
-            )
-        )
-        decoder_layers.append(nn.Sigmoid())
-
-        self.decoder = nn.Sequential(*decoder_layers)
-
-    def encode(self, x):
-        x = self.encoder(x)
-        x = torch.flatten(x, start_dim=1)
-        mean = self.fc_mu(x)
-        logvar = self.fc_var(x)
-        return mean, logvar
-
-    def reparameterization(self, mean, logvar):
-        std = torch.exp(0.5 * logvar)
-        epsilon = torch.randn_like(std)
-        return mean + epsilon * std
-
-    def decode(self, z):
-        z = self.decoder_input(z)
-        # Reshape z to the correct size based on the encoder output dimensions
-        H = W = 256 // (2**self.num_layers)  # Adjust based on the input size of 256
-        z = z.view(-1, 64 * (2 ** (self.num_layers - 1)), H, W)
-        return self.decoder(z)
-
-    def forward(self, x):
-        mean, logvar = self.encode(x)
-        z = self.reparameterization(mean, logvar)
-        x_hat = self.decode(z)
-        return x_hat, mean, logvar
 
 
 def train_vae(config):
@@ -141,7 +58,6 @@ def train_vae(config):
     )
 
     # Initialize the model and send to device
-    # model = ImprovedVAE(image_channels=3, latent_dim=32).to(device)
     model = VAE_DPNNET(config).to(device)
 
     # Optimizer setup
@@ -176,8 +92,8 @@ def train_vae(config):
         train_epoch_steps = 0
         train_loss_epoch = 0
         # Training loop with tqdm progress bar
-        for batch in tqdm(train_loader, desc="Training", leave=False):
-            # for index, batch in enumerate(train_loader):
+        # for batch in tqdm(train_loader, desc="Training", leave=False):
+        for index, batch in enumerate(train_loader):
 
             optimizer.zero_grad()
             x, labels = batch
@@ -202,8 +118,8 @@ def train_vae(config):
         with torch.no_grad():
             val_loss = 0
             val_epoch_steps = 0
-            for batch in tqdm(val_loader, desc="Validating", leave=False):
-                # for index, batch in enumerate(test_loader):
+            # for batch in tqdm(val_loader, desc="Validating", leave=False):
+            for index, batch in enumerate(val_loader):
                 x, labels = batch
                 x = x.to(device)
 
@@ -244,8 +160,7 @@ def train_vae(config):
 
         step += 1
 
-    # print("Training completed. Final model saved successfully!")
-    # Save encoder and decoder sep
+    print("Training completed. Final model saved successfully!")
 
 
 if __name__ == "__main__":
@@ -354,20 +269,24 @@ if __name__ == "__main__":
                     mode="min",
                     perturbation_interval=args.perturb_interval,
                     hyperparam_bounds={
-                        "learning_rate": [1e-5, 1e-2],
-                        "batch_size": [32, 64],
-                        "latent_dim": [12, 48],
+                        "learning_rate": [1e-5, 1e-3],
+                        "batch_size": [32, 128],
+                        "latent_dim": [6, 24],
                         "num_layers": [2, 4],
+                        "base_channels": [32, 64],  # Can be changed to any value
                     },
                 ),
                 num_samples=args.population_size,  # can be hardcoded to the number of trial or some multiple of population_size
                 # max_concurrent_trials=args.population_size,  # args.population_size , # args.concurrency,  ## args.population_size uses all the cores at the sametime
             ),
             param_space={
-                "learning_rate": tune.uniform(1e-5, 1e-2),
-                "batch_size": tune.qrandint(32, 64, 4),
-                "latent_dim": tune.qrandint(12, 32, 4),
+                "learning_rate": tune.uniform(1e-5, 1e-3),
+                "batch_size": tune.qrandint(32, 128, 8),
+                "latent_dim": tune.qrandint(6, 24, 4),
                 "num_layers": tune.qrandint(2, 4, 1),
+                "base_channels": tune.qrandint(
+                    32, 64, 16
+                ),  # Can be changed to any value
                 "checkpoint_interval": args.perturb_interval,
             },
         )
