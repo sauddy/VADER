@@ -4,6 +4,7 @@ import platform
 import tempfile
 from pathlib import Path
 
+import pandas as pd
 import psutil
 import ray
 import ray.data
@@ -12,7 +13,7 @@ from nn_utils.customer_loader import CustomImageDataset
 from nn_utils.image_transform import TransformPipeline
 from nn_utils.loss import loss_function
 from nn_utils.network import VAE_DPNNET
-from python_utils.path import DATA_PATH, LABEL_PATH, SAVED_MODEL_PATH
+from python_utils.path import DATA_PATH, LABEL_PATH, PROCESSED_DATA
 
 # from python_utils.constant import get_device
 from python_utils.visual import make_grid, show
@@ -24,7 +25,7 @@ from torch.utils.data import DataLoader, random_split
 from tqdm import tqdm
 
 
-def train_vae(config):
+def train_vae_with_tune(config):
 
     # Create the dataset
     transform = TransformPipeline()
@@ -32,15 +33,44 @@ def train_vae(config):
         base_dir=DATA_PATH, csv_file=LABEL_PATH, transform=transform
     )
 
-    # Define sizes for train, validation, and test splits
-    train_size = int(0.2 * len(dataset))  # 80% for training
-    val_size = int(0.1 * len(dataset))  # 10% for validation
-    test_size = len(dataset) - train_size - val_size  # remaining 10% for testing
+    # Save the training, validation, and testing datasets for later use
+    save_folder = PROCESSED_DATA / "split_data"
+    save_folder.mkdir(parents=True, exist_ok=True)
 
-    # Split dataset
-    train_dataset, val_dataset, test_dataset = random_split(
-        dataset, [train_size, val_size, test_size]
-    )
+    split_data_paths = {
+        "train": save_folder / "train_dataset.pt",
+        "val": save_folder / "val_dataset.pt",
+        "test": save_folder / "test_dataset.pt",
+    }
+
+    # Check if datasets are already saved
+    if (
+        all(path.exists() for path in split_data_paths.values())
+        and args.use_cached_dataset
+    ):
+        print("INFO: Loading cached datasets.")
+        train_dataset = torch.load(split_data_paths["train"])
+        val_dataset = torch.load(split_data_paths["val"])
+        test_dataset = torch.load(split_data_paths["test"])
+    else:
+        print("INFO: Splitting data and saving to disk.")
+
+        # Define sizes for train, validation, and test splits
+        train_size = int(0.01 * len(dataset))  # 80% for training
+        val_size = int(0.1 * len(dataset))  # 10% for validation
+        test_size = len(dataset) - train_size - val_size  # Remaining 10% for testing
+
+        # Split dataset
+        train_dataset, val_dataset, test_dataset = random_split(
+            dataset, [train_size, val_size, test_size]
+        )
+
+        # Save datasets as .pt files
+        torch.save(train_dataset, split_data_paths["train"])
+        torch.save(val_dataset, split_data_paths["val"])
+        torch.save(test_dataset, split_data_paths["test"])
+
+        print("INFO: Datasets saved as .pt files.")
 
     # Create DataLoader instances
     train_loader = DataLoader(
@@ -61,30 +91,48 @@ def train_vae(config):
     model = VAE_DPNNET(config).to(device)
 
     # Optimizer setup
-    optimizer = Adam(model.parameters(), config.get("learning_rate", 1e-5))
+    optimizer = Adam(model.parameters(), lr=config.get("learning_rate", 1e-5))
 
     train_losses = []
     val_losses = []
-    # If `train.get_ch
+
+    # Check for existing checkpoint
     checkpoint = train.get_checkpoint()
     if checkpoint:
         with checkpoint.as_directory() as checkpoint_dir:
             checkpoint_dict = torch.load(os.path.join(checkpoint_dir, "checkpoint.pt"))
 
-        # Load model and optimizer states
-        model.load_state_dict(checkpoint_dict["model_state_dict"])
+        # Load model state
+        model_state_dict = checkpoint_dict["model_state_dict"]
+
+        # Update model configuration if necessary
+        updated_model_config = {
+            "latent_dim": config.get("latent_dim", 16),
+            "num_layers": config.get("num_layers", 2),
+            "base_channels": config.get("base_channels", 32),
+        }
+        model = VAE_DPNNET(updated_model_config).to(device)
+        model.load_state_dict(model_state_dict)
+
+        # Load optimizer state
         optimizer.load_state_dict(checkpoint_dict["optimizer_state_dict"])
 
-        # Adjust optimizer parameters if specified in config
+        # Adjust learning rate if specified in config
         for param_group in optimizer.param_groups:
             if "learning_rate" in config:
-                param_group["learning_rate"] = config["learning_rate"]
-            if "weight_decay" in optimizer.param_groups:
-                param_group["weight_decay"] = config["weight_decay"]
+                param_group["lr"] = config["learning_rate"]
 
         # Initialize step from checkpoint
-        step = checkpoint_dict["epoch"] + 1
+        step = checkpoint_dict.get("epoch", 0) + 1
+
     else:
+        # Initialize model and optimizer from scratch
+        initial_model_config = {
+            "latent_dim": config.get("latent_dim", 16),
+            "num_layers": config.get("num_layers", 2),
+            "base_channels": config.get("base_channels", 32),
+        }
+        model = VAE_DPNNET(initial_model_config).to(device)
         step = 0
 
     while True:
@@ -161,6 +209,18 @@ def train_vae(config):
         step += 1
 
     print("Training completed. Final model saved successfully!")
+
+
+def save_best_model(best_result, file_path=None):
+    # If no file_path is provided, use the default path inside PROCESSED_DATA
+    if file_path is None:
+        file_path = PROCESSED_DATA / "best_model.txt"
+
+    # Save best model checkpoint and metrics to a text file
+    with open(file_path, "w") as f:
+        f.write(f"Best Model Checkpoint: {best_result.checkpoint}\n")
+        f.write(f"Best Model Metrics: {best_result.metrics}\n")
+        print(f"Best model saved to {file_path}")
 
 
 if __name__ == "__main__":
@@ -241,7 +301,7 @@ if __name__ == "__main__":
         tuner = tune.Tuner.restore(
             str(checkpoint_path),
             tune.with_resources(
-                train_vae,
+                train_vae_with_tune,
                 resources={
                     "cpu": num_cores // args.concurrency,
                     "gpu": 1 if device.startswith("cuda") else 0,
@@ -252,7 +312,7 @@ if __name__ == "__main__":
     else:
         tuner = tune.Tuner(
             tune.with_resources(
-                train_vae,
+                train_vae_with_tune,
                 resources={
                     "cpu": num_cores // args.concurrency,
                     "gpu": 1 if device.startswith("cuda") else 0,
@@ -285,31 +345,56 @@ if __name__ == "__main__":
                 "latent_dim": tune.qrandint(6, 24, 4),
                 "num_layers": tune.qrandint(2, 4, 1),
                 "base_channels": tune.qrandint(
-                    32, 64, 16
+                    32, 64, 8
                 ),  # Can be changed to any value
                 "checkpoint_interval": args.perturb_interval,
             },
         )
 
+    # try:
+    #     result_grid = tuner.fit()
+    # except KeyboardInterrupt:
+    #     pass
+
+    # best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+    # print(f"{best_result.checkpoint=}")
+    # print(f"{best_result.metrics=}")
+
     try:
         result_grid = tuner.fit()
     except KeyboardInterrupt:
-        pass
+        print("INFO: Process interrupted by user.")
+        try:
+            if result_grid:
+                best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+                save_best_model(best_result)
+        except Exception as e:
+            print(f"INFO: Error saving the model after interruption: {e}")
+    except TimeoutError:
+        print("Cluster timed out.")
+        try:
+            if result_grid:
+                best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+                save_best_model(best_result)
+        except Exception as e:
+            print(f"INFO: Error saving the model after timeout: {e}")
+    except Exception as e:
+        print(f"An unexpected error occurred: {e}")
 
-    best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-    print(f"{best_result.checkpoint=}")
-    print(f"{best_result.metrics=}")
+    if result_grid and hasattr(result_grid, "get_best_result"):
+        try:
+            best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+            print(f"INFO: Final Best Model Checkpoint: {best_result.checkpoint}")
+            print(f"INFO: Final Best Model Metrics: {best_result.metrics}")
+        except Exception as e:
+            print(f"INFO: Error accessing final best result: {e}")
+    else:
+        print("INFO: Result grid is invalid or missing.")
 
-    # # Assuming train_loader and test_loader are defined elsewhere
-    # latent_means, latent_logvars, labels = train_vae()
-
-    # #Folder to save the VAE outputs for later use
-    # VAE_OUTPUTS = SAVED_MODEL_PATH/ "VAE_outputs/"
-    # VAE_OUTPUTS.mkdir(parents=True,exist_ok=True)
-
-    # # Saving latent means and variances to disk
-    # np.save(VAE_OUTPUTS / 'latent_means.npy', latent_means)
-    # np.save(VAE_OUTPUTS /'latent_logvars.npy', latent_logvars)
-    # np.save(VAE_OUTPUTS / 'labels.npy', labels)
-
-    # python VAE_Hyper_Tune.py --experiment "Test" --perturb-interval 2  --population-size 4 --concurrency 2  --max-epochs 500
+    ## To run the script
+    # First time running the experiment:
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50  --population-size 100 --concurrency 2  --max-epochs 1000
+    # Running the expermiment when the training, Validation data is already prepared
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50  --population-size 100 --concurrency 2  --max-epochs 1000 --use-cached-dataset
+    # Resuming the experiment after stopping it (manually):
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 2   --max-epochs 1000 --use-cached-dataset --ray-tune-checkpoint ~/ray_results/Planet_VAE_T1
