@@ -5,6 +5,7 @@ from tqdm import tqdm
 import random
 from PIL import Image
 print("testing github")
+print("2nd commit")
 # Custom dataset class
 class CustomImageDataset(Dataset):
     def __init__(self, base_dir, csv_file, transform=None):
