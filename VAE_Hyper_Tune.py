@@ -351,45 +351,45 @@ if __name__ == "__main__":
             },
         )
 
-    # try:
-    #     result_grid = tuner.fit()
-    # except KeyboardInterrupt:
-    #     pass
-
-    # best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-    # print(f"{best_result.checkpoint=}")
-    # print(f"{best_result.metrics=}")
-
     try:
         result_grid = tuner.fit()
     except KeyboardInterrupt:
-        print("INFO: Process interrupted by user.")
-        try:
-            if result_grid:
-                best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-                save_best_model(best_result)
-        except Exception as e:
-            print(f"INFO: Error saving the model after interruption: {e}")
-    except TimeoutError:
-        print("Cluster timed out.")
-        try:
-            if result_grid:
-                best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-                save_best_model(best_result)
-        except Exception as e:
-            print(f"INFO: Error saving the model after timeout: {e}")
-    except Exception as e:
-        print(f"An unexpected error occurred: {e}")
+        pass
 
-    if result_grid and hasattr(result_grid, "get_best_result"):
-        try:
-            best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-            print(f"INFO: Final Best Model Checkpoint: {best_result.checkpoint}")
-            print(f"INFO: Final Best Model Metrics: {best_result.metrics}")
-        except Exception as e:
-            print(f"INFO: Error accessing final best result: {e}")
-    else:
-        print("INFO: Result grid is invalid or missing.")
+    best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+    print(f"{best_result.checkpoint=}")
+    print(f"{best_result.metrics=}")
+
+    # try:
+    #     result_grid = tuner.fit()
+    # except KeyboardInterrupt:
+    #     print("INFO: Process interrupted by user.")
+    #     try:
+    #         if result_grid:
+    #             best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+    #             save_best_model(best_result)
+    #     except Exception as e:
+    #         print(f"INFO: Error saving the model after interruption: {e}")
+    # except TimeoutError:
+    #     print("Cluster timed out.")
+    #     try:
+    #         if result_grid:
+    #             best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+    #             save_best_model(best_result)
+    #     except Exception as e:
+    #         print(f"INFO: Error saving the model after timeout: {e}")
+    # except Exception as e:
+    #     print(f"An unexpected error occurred: {e}")
+
+    # if result_grid and hasattr(result_grid, "get_best_result"):
+    #     try:
+    #         best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+    #         print(f"INFO: Final Best Model Checkpoint: {best_result.checkpoint}")
+    #         print(f"INFO: Final Best Model Metrics: {best_result.metrics}")
+    #     except Exception as e:
+    #         print(f"INFO: Error accessing final best result: {e}")
+    # else:
+    #     print("INFO: Result grid is invalid or missing.")
 
     ## To run the script
     # First time running the experiment:
