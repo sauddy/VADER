@@ -56,7 +56,7 @@ def train_vae_with_tune(config):
         print("INFO: Splitting data and saving to disk.")
 
         # Define sizes for train, validation, and test splits
-        train_size = int(0.01 * len(dataset))  # 80% for training
+        train_size = int(0.8 * len(dataset))  # 80% for training
         val_size = int(0.1 * len(dataset))  # 10% for validation
         test_size = len(dataset) - train_size - val_size  # Remaining 10% for testing
 
