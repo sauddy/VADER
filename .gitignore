@@ -11,3 +11,6 @@ submit_dpnnet_VAE.sh
 # Ignore output files
 logs.err
 logs.out
+
+# Ignore the submit file
+submit.sh
