@@ -6,10 +6,6 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
-print("testing github")
-print("2nd commit")
-print("change made by sayantan")
-
 
 # Custom dataset class
 class CustomImageDataset(Dataset):
