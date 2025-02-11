@@ -14,3 +14,7 @@ logs.out
 
 # Ignore the submit file
 submit.sh
+
+# Ignore the output files
+*.err
+*.out
