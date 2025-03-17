@@ -1,9 +1,11 @@
-from torch.utils.data import Dataset, DataLoader
-import pandas as pd
 import os
-from tqdm import tqdm
 import random
+
+import pandas as pd
 from PIL import Image
+from torch.utils.data import DataLoader, Dataset
+from tqdm import tqdm
+
 
 # Custom dataset class
 class CustomImageDataset(Dataset):
@@ -18,29 +20,41 @@ class CustomImageDataset(Dataset):
         labels = []
         subfolders = sorted([f.path for f in os.scandir(self.base_dir) if f.is_dir()])
         total_subfolders = len(subfolders)
-        
-        for idx, (_, row) in enumerate(tqdm(self.labels_df.iterrows(), total=len(self.labels_df), desc="Processing subfolders")):
-            index = int(row['Index'])
+
+        for idx, (_, row) in enumerate(
+            tqdm(
+                self.labels_df.iterrows(),
+                total=len(self.labels_df),
+                desc="Processing subfolders",
+            )
+        ):
+            index = int(row["Index"])
             if index > 700:
                 continue  # Skip subfolders with index greater than 700
-            label = row.values[1:].astype(float)  # Assuming the label is in the columns after 'Index'
-            subfolder_name = f'RT_A_{index}'
+            label = row.values[1:].astype(
+                float
+            )  # Assuming the label is in the columns after 'Index'
+            subfolder_name = f"RT_A_{index}"
             subfolder_path = os.path.join(self.base_dir, subfolder_name)
-            
+
             if not os.path.exists(subfolder_path):
                 print(f"Subfolder {subfolder_path} does not exist, skipping.")
                 continue
-            
+
             # Get all image files in the subfolder
-            image_files = [f for f in os.listdir(subfolder_path) if f.endswith(('.png', '.jpg', '.jpeg'))]
-            
+            image_files = [
+                f
+                for f in os.listdir(subfolder_path)
+                if f.endswith((".png", ".jpg", ".jpeg"))
+            ]
+
             # Randomly select 30 images from the subfolder (or fewer if less than 30 exist)
             selected_images = random.sample(image_files, min(len(image_files), 30))
-            
+
             for image_file in selected_images:
                 images.append(os.path.join(subfolder_path, image_file))
                 labels.append(label)
-        
+
         return images, labels
 
     def __len__(self):

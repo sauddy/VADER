@@ -1,7 +1,20 @@
 # Ignore Python compiled files
 *.pyc
 __pycache__/
+.ipynb_checkpoints
 
 # Ignore macOS system files
 .DS_Store
 result_folder
+submit_dpnnet_VAE.sh
+
+# Ignore output files
+logs.err
+logs.out
+
+# Ignore the submit file
+submit.sh
+
+# Ignore the output files
+*.err
+*.out
