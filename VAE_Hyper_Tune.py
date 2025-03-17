@@ -1,3 +1,9 @@
+"""
+THis code is used for tuning the hyperparamter for the VAE code
+Resources : Multi-GPU and Multi-CPU
+
+"""
+
 import argparse
 import os
 import platform
