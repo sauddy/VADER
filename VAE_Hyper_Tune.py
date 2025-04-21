@@ -154,7 +154,7 @@ def train_vae_with_tune(config):
                 epoch = checkpoint_dict.get("epoch", 0) + 1
 
     try:
-        max_epochs = config.get("max_epochs", 100)
+        max_epochs = config.get("max_epochs", 200)
         checkpoint_interval = config.get("checkpoint_interval", 5)
 
         while epoch < max_epochs:
