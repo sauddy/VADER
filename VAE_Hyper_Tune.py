@@ -1,12 +1,11 @@
 """
-THis code is used for tuning the hyperparamter for the VAE code
+This code is used for tuning the hyperparamter for the VAE code
 Resources : Multi-GPU and Multi-CPU
 
 """
 
 import argparse
 import os
-import platform
 import tempfile
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from nn_utils.image_transform import TransformPipeline
 from nn_utils.loss import loss_function
 from nn_utils.network import VAE_DPNNET
 from python_utils.path import DATA_PATH, LABEL_PATH, PROCESSED_DATA
+from python_utils.constant import device
 
 # from python_utils.constant import get_device
 from python_utils.visual import make_grid, show
@@ -31,6 +31,16 @@ from torch.utils.data import DataLoader, random_split
 from tqdm import tqdm
 
 
+# Get visible devices from environment or set them
+visible_gpus = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+num_available_gpus = torch.cuda.device_count()
+print(f"Available GPUs: {num_available_gpus}, CUDA_VISIBLE_DEVICES={visible_gpus}")
+
+# Initialize Ray with proper GPU visibility
+if not ray.is_initialized():
+    ray.init(num_gpus=num_available_gpus)
+
+
 def train_vae_with_tune(config):
 
     # Create the dataset
@@ -39,7 +49,7 @@ def train_vae_with_tune(config):
         base_dir=DATA_PATH, csv_file=LABEL_PATH, transform=transform
     )
 
-    # Save the training, validation, and testing datasets for later use
+    # Save the training, validation, and testing datasets for later use (Optional)
     save_folder = PROCESSED_DATA / "split_data"
     save_folder.mkdir(parents=True, exist_ok=True)
 
@@ -78,7 +88,7 @@ def train_vae_with_tune(config):
 
         print("INFO: Datasets saved as .pt files.")
 
-    # Create DataLoader instances
+    # ====== Create DataLoader instances ================
     train_loader = DataLoader(
         train_dataset,
         batch_size=config.get("batch_size", 32),
@@ -93,140 +103,125 @@ def train_vae_with_tune(config):
         num_workers=0,
     )
 
-    # Initialize the model and send to device
-    model = VAE_DPNNET(config).to(device)
+    # ============ MODEL CONFIGURATION =====================
+
+    # Check for existing checkpoint
+    checkpoint = tune.get_checkpoint()
+
+    # Model config extraction
+    model_config = {
+        "latent_dim": config.get("latent_dim", 16),
+        "num_layers": config.get("num_layers", 2),
+        "base_channels": config.get("base_channels", 32),
+    }
+
+    # Initialize the model
+    model = VAE_DPNNET(model_config).to(device)
 
     # Optimizer setup
     optimizer = Adam(model.parameters(), lr=config.get("learning_rate", 1e-5))
 
+    # Initialize tracking variables
     train_losses = []
     val_losses = []
+    epoch = 0
 
-    # Check for existing checkpoint
-    checkpoint = train.get_checkpoint()
     if checkpoint:
         with checkpoint.as_directory() as checkpoint_dir:
-            checkpoint_dict = torch.load(os.path.join(checkpoint_dir, "checkpoint.pt"))
+            checkpoint_path = os.path.join(checkpoint_dir, "checkpoint.pt")
+            if os.path.exists(checkpoint_path):
+                checkpoint_dict = torch.load(checkpoint_path)
 
-        # Load model state
-        model_state_dict = checkpoint_dict["model_state_dict"]
+                # Load model and optimizer states
+                model.load_state_dict(checkpoint_dict["model_state_dict"])
+                optimizer.load_state_dict(checkpoint_dict["optimizer_state_dict"])
 
-        # Update model configuration if necessary
-        updated_model_config = {
-            "latent_dim": config.get("latent_dim", 16),
-            "num_layers": config.get("num_layers", 2),
-            "base_channels": config.get("base_channels", 32),
-        }
-        model = VAE_DPNNET(updated_model_config).to(device)
-        model.load_state_dict(model_state_dict)
+                # Adjust learning rate from config
+                if "learning_rate" in config:
+                    for param_group in optimizer.param_groups:
+                        param_group["lr"] = config["learning_rate"]
 
-        # Load optimizer state
-        optimizer.load_state_dict(checkpoint_dict["optimizer_state_dict"])
+                # Load step
+                epoch = checkpoint_dict.get("epoch", 0) + 1
 
-        # Adjust learning rate if specified in config
-        for param_group in optimizer.param_groups:
-            if "learning_rate" in config:
-                param_group["lr"] = config["learning_rate"]
+    try:
+        max_epochs = config.get("max_epochs", 100)
+        checkpoint_interval = config.get("checkpoint_interval", 5)
 
-        # Initialize step from checkpoint
-        step = checkpoint_dict.get("epoch", 0) + 1
+        while epoch < max_epochs:
+            model.train()
+            train_loss_epoch = 0.0
+            train_epoch_steps = 0
 
-    else:
-        # Initialize model and optimizer from scratch
-        initial_model_config = {
-            "latent_dim": config.get("latent_dim", 16),
-            "num_layers": config.get("num_layers", 2),
-            "base_channels": config.get("base_channels", 32),
-        }
-        model = VAE_DPNNET(initial_model_config).to(device)
-        step = 0
-
-    while True:
-        model.train()
-        train_epoch_steps = 0
-        train_loss_epoch = 0
-        # Training loop with tqdm progress bar
-        # for batch in tqdm(train_loader, desc="Training", leave=False):
-        for index, batch in enumerate(train_loader):
-
-            optimizer.zero_grad()
-            x, labels = batch
-            x = x.to(device)
-
-            # Forward pass
-            x_hat, mean, logvar = model(x)
-            loss = loss_function(x, x_hat, mean, logvar)
-
-            # Backward pass and optimize
-            loss.backward()
-            optimizer.step()
-
-            train_loss_epoch += loss.item()
-            train_epoch_steps += 1
-
-        train_loss = train_loss_epoch / train_epoch_steps
-        train_losses.append(train_loss)
-
-        # Validation loop
-        model.eval()
-        with torch.no_grad():
-            val_loss = 0
-            val_epoch_steps = 0
-            # for batch in tqdm(val_loader, desc="Validating", leave=False):
-            for index, batch in enumerate(val_loader):
+            for batch in train_loader:
+                optimizer.zero_grad()
                 x, labels = batch
                 x = x.to(device)
 
-                # Forward Pass
+                # Forward + Backward
                 x_hat, mean, logvar = model(x)
                 loss = loss_function(x, x_hat, mean, logvar)
-                val_loss += loss.item()
-                val_epoch_steps += 1
+                loss.backward()
+                optimizer.step()
 
-            val_loss /= val_epoch_steps
+                train_loss_epoch += loss.item()
+                train_epoch_steps += 1
+
+            train_loss = train_loss_epoch / train_epoch_steps
+            train_losses.append(train_loss)
+
+            # Validation
+            model.eval()
+            val_loss_epoch = 0.0
+            val_epoch_steps = 0
+            with torch.no_grad():
+                for batch in val_loader:
+                    x, labels = batch
+                    x = x.to(device)
+
+                    x_hat, mean, logvar = model(x)
+                    loss = loss_function(x, x_hat, mean, logvar)
+
+                    val_loss_epoch += loss.item()
+                    val_epoch_steps += 1
+
+            val_loss = val_loss_epoch / val_epoch_steps
             val_losses.append(val_loss)
 
-            metrics = {"val_mse": val_loss, "train_mse": train_loss}
+            metrics = {
+                "train_mse": train_loss,
+                "val_mse": val_loss,
+                "epoch": epoch,
+            }
 
             print(
-                f"Step {step}, Train Loss: {train_losses[-1]:.3e}, Val Loss: {val_losses[-1]:.3e}"
+                f"Epoch {epoch}, Train Loss: {train_loss:.3e}, Val Loss: {val_loss:.3e}"
             )
 
-        # model.train()
+            # Checkpointing
+            if epoch % checkpoint_interval == 0:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    torch.save(
+                        {
+                            "epoch": epoch,
+                            "model_state_dict": model.state_dict(),
+                            "optimizer_state_dict": optimizer.state_dict(),
+                            "train_loss": train_loss,
+                            "val_loss": val_loss,
+                        },
+                        os.path.join(tmpdir, "checkpoint.pt"),
+                    )
+                    train.report(metrics, checkpoint=Checkpoint.from_directory(tmpdir))
+            else:
+                train.report(metrics)
 
-        # Save model checkpoint after every 'save_every' epochs
-        # Every `checkpoint_interval` steps, checkpoint our current state.
-        if step % config["checkpoint_interval"] == 0:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                torch.save(
-                    {
-                        "epoch": step,
-                        "model_state_dict": model.state_dict(),
-                        "optimizer_state_dict": optimizer.state_dict(),
-                        "train_loss": train_losses[-1],
-                        "val_loss": val_losses[-1],
-                    },
-                    os.path.join(tmpdir, "checkpoint.pt"),
-                )
-                train.report(metrics, checkpoint=Checkpoint.from_directory(tmpdir))
-        else:
-            train.report(metrics)
+            epoch += 1
 
-        step += 1
+        print("Training completed. Final model saved successfully!")
 
-    print("Training completed. Final model saved successfully!")
-
-
-def save_best_model(best_result, file_path=None):
-    # If no file_path is provided, use the default path inside PROCESSED_DATA
-    if file_path is None:
-        file_path = PROCESSED_DATA / "best_model.txt"
-
-    # Save best model checkpoint and metrics to a text file
-    with open(file_path, "w") as f:
-        f.write(f"Best Model Checkpoint: {best_result.checkpoint}\n")
-        f.write(f"Best Model Metrics: {best_result.metrics}\n")
-        print(f"Best model saved to {file_path}")
+    except Exception as e:
+        print(f"Training failed due to: {str(e)}")
+        raise
 
 
 if __name__ == "__main__":
@@ -242,7 +237,7 @@ if __name__ == "__main__":
         "--population-size",
         type=int,
         required=True,
-        default=2,
+        default=100,
         help="Number of parallel trials during PBT",
     )
 
@@ -250,19 +245,14 @@ if __name__ == "__main__":
         "--concurrency",
         type=int,
         required=True,
-        default=2,
+        default=4,
         help="Number of concurent PBT trials to run",
     )
-    parser.add_argument(
-        "--steps-per-epoch",
-        type=int,
-        default=2000,  ##
-        help="Number of batches to yield per epochs",
-    )
+
     parser.add_argument(
         "--max-epochs",
         type=int,
-        default=10000,
+        default=1000,
         help="Maximum number of epochs to run during PBT (for each trial)",
     )
     parser.add_argument(
@@ -273,33 +263,25 @@ if __name__ == "__main__":
     parser.add_argument("--use-cached-dataset", action="store_true", default=False)
     args = parser.parse_args()
 
-    ## Currently hardcoded to run on multiple cpus
-    num_cores = psutil.cpu_count() - 2
-    torch.set_num_threads(num_cores // args.concurrency)
+    # ========= Resource Allocation =============================
 
-    ## Device Configuration
-    has_gpu = torch.cuda.is_available()
-    has_mps = torch.backends.mps.is_built()
-    device = (
-        "mps"
-        if torch.backends.mps.is_built()
-        else "cuda:0" if torch.cuda.is_available() else "cpu"
-    )
+    # Define CPU allocation
+    cpu_per_trial = 1  # Minimal CPU allocation if using GPUs
+    if not device.startswith("cuda"):
+        # Only use multiple CPUs if not using GPU
+        cpu_per_trial = max(1, (psutil.cpu_count() - 20) // args.concurrency)
 
-    # ## Hard coded at the moment to use multiple cpus
-    # device = "cpu"
+    # Dynamically adjust GPU allocation per trial
+    if num_available_gpus > 1:
+        gpu_per_trial = 1  # One GPU per trial
+    else:
+        trials_per_gpu = 2
+        gpu_per_trial = (
+            1.0 / trials_per_gpu
+        )  # Shared GPU for multiple trials only on local 1 GPU systems
 
-    # Get number of GPUs available
-    gpu_count = torch.cuda.device_count() if has_gpu else 0
-    print(f"Python Platform: {platform.platform()}")
-    print(f"PyTorch Version: {torch.__version__}")
-    print(f"GPU Availability      : {'AVAILABLE' if has_gpu else 'NOT AVAILABLE'}")
-    print(f"MPS (Apple Metal)     : {'AVAILABLE' if has_mps else 'NOT AVAILABLE'}")
-    print(f"Target Device         : {device}")
-    print(f"Number of GPUs        : {gpu_count}")
-    if ray.is_initialized():
-        ray.shutdown()
-    ray.init()
+    if not ray.is_initialized():
+        ray.init()
 
     if args.ray_tune_checkpoint:
         checkpoint_path = Path(args.ray_tune_checkpoint).expanduser().resolve()
@@ -309,8 +291,8 @@ if __name__ == "__main__":
             tune.with_resources(
                 train_vae_with_tune,
                 resources={
-                    "cpu": num_cores // args.concurrency,
-                    "gpu": 1 if device.startswith("cuda") else 0,
+                    "cpu": cpu_per_trial,
+                    "gpu": gpu_per_trial,
                 },
             ),
             resume_errored=True,
@@ -320,8 +302,8 @@ if __name__ == "__main__":
             tune.with_resources(
                 train_vae_with_tune,
                 resources={
-                    "cpu": num_cores // args.concurrency,
-                    "gpu": 1 if device.startswith("cuda") else 0,
+                    "cpu": cpu_per_trial,
+                    "gpu": gpu_per_trial,
                 },
             ),
             run_config=train.RunConfig(
@@ -337,7 +319,7 @@ if __name__ == "__main__":
                     hyperparam_bounds={
                         "learning_rate": [1e-5, 1e-3],
                         "batch_size": [32, 128],
-                        "latent_dim": [6, 24],
+                        "latent_dim": [16, 48],
                         "num_layers": [2, 4],
                         "base_channels": [32, 64],  # Can be changed to any value
                     },
@@ -347,8 +329,8 @@ if __name__ == "__main__":
             ),
             param_space={
                 "learning_rate": tune.uniform(1e-5, 1e-3),
-                "batch_size": tune.qrandint(32, 128, 8),
-                "latent_dim": tune.qrandint(6, 24, 4),
+                "batch_size": tune.qrandint(32, 128, 32),
+                "latent_dim": tune.qrandint(16, 48, 8),
                 "num_layers": tune.qrandint(2, 4, 1),
                 "base_channels": tune.qrandint(
                     32, 64, 8
@@ -360,42 +342,20 @@ if __name__ == "__main__":
     try:
         result_grid = tuner.fit()
     except KeyboardInterrupt:
+        print("Training interrupted by user")
         pass
+    except Exception as e:
+        print(f"Error during tuning: {e}")
+        import traceback
 
-    best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-    print(f"{best_result.checkpoint=}")
-    print(f"{best_result.metrics=}")
+        traceback.print_exc()
 
-    # try:
-    #     result_grid = tuner.fit()
-    # except KeyboardInterrupt:
-    #     print("INFO: Process interrupted by user.")
-    #     try:
-    #         if result_grid:
-    #             best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-    #             save_best_model(best_result)
-    #     except Exception as e:
-    #         print(f"INFO: Error saving the model after interruption: {e}")
-    # except TimeoutError:
-    #     print("Cluster timed out.")
-    #     try:
-    #         if result_grid:
-    #             best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-    #             save_best_model(best_result)
-    #     except Exception as e:
-    #         print(f"INFO: Error saving the model after timeout: {e}")
-    # except Exception as e:
-    #     print(f"An unexpected error occurred: {e}")
-
-    # if result_grid and hasattr(result_grid, "get_best_result"):
-    #     try:
-    #         best_result = result_grid.get_best_result(metric="val_mse", mode="min")
-    #         print(f"INFO: Final Best Model Checkpoint: {best_result.checkpoint}")
-    #         print(f"INFO: Final Best Model Metrics: {best_result.metrics}")
-    #     except Exception as e:
-    #         print(f"INFO: Error accessing final best result: {e}")
-    # else:
-    #     print("INFO: Result grid is invalid or missing.")
+    try:
+        best_result = result_grid.get_best_result(metric="val_mse", mode="min")
+        print(f"{best_result.checkpoint=}")
+        print(f"{best_result.metrics=}")
+    except Exception as e:
+        print(f"Error getting best result: {e}")
 
     ## To run the script
     # First time running the experiment:
