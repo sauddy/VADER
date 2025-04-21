@@ -62,19 +62,26 @@ def train_vae_with_tune(config):
     # Check if datasets are already saved
     if (
         all(path.exists() for path in split_data_paths.values())
-        and args.use_cached_dataset
+        and config.get("use_cached_dataset", False)
     ):
+        assert all(k in split_data_paths for k in ("train", "val", "test"))
         print("INFO: Loading cached datasets.")
         train_dataset = torch.load(split_data_paths["train"])
         val_dataset = torch.load(split_data_paths["val"])
         test_dataset = torch.load(split_data_paths["test"])
+        
+        # Get split sizes from loaded datasets
+        train_size = len(train_dataset)
+        val_size = len(val_dataset)
+        test_size = len(test_dataset)
+
     else:
         print("INFO: Splitting data and saving to disk.")
 
-        # Define sizes for train, validation, and test splits
-        train_size = int(0.8 * len(dataset))  # 80% for training
-        val_size = int(0.1 * len(dataset))  # 10% for validation
-        test_size = len(dataset) - train_size - val_size  # Remaining 10% for testing
+        # 80% train, 10% val, 10% test split
+        train_size = int(0.1 * len(dataset))
+        val_size = int(0.1 * len(dataset))
+        test_size = len(dataset) - train_size - val_size
 
         # Split dataset
         train_dataset, val_dataset, test_dataset = random_split(
@@ -87,6 +94,8 @@ def train_vae_with_tune(config):
         torch.save(test_dataset, split_data_paths["test"])
 
         print("INFO: Datasets saved as .pt files.")
+
+    print(f"INFO: Dataset split - Train: {train_size}, Val: {val_size}, Test: {test_size}")
 
     # ====== Create DataLoader instances ================
     train_loader = DataLoader(
@@ -191,7 +200,6 @@ def train_vae_with_tune(config):
             metrics = {
                 "train_mse": train_loss,
                 "val_mse": val_loss,
-                "epoch": epoch,
             }
 
             print(
@@ -250,17 +258,17 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--max-epochs",
+        "--max_epochs",
         type=int,
-        default=1000,
+        default=200,
         help="Maximum number of epochs to run during PBT (for each trial)",
     )
     parser.add_argument(
-        "--ray-tune-checkpoint",
+        "--ray_tune_checkpoint",
         type=str,
         help="Path to a previous ray tune experiment that should be resumed",
     )
-    parser.add_argument("--use-cached-dataset", action="store_true", default=False)
+    parser.add_argument("--use_cached_dataset", action="store_true", default=False)
     args = parser.parse_args()
 
     # ========= Resource Allocation =============================
@@ -317,25 +325,27 @@ if __name__ == "__main__":
                     mode="min",
                     perturbation_interval=args.perturb_interval,
                     hyperparam_bounds={
-                        "learning_rate": [1e-5, 1e-3],
+                        # "learning_rate": [1e-4, 1e-2],
                         "batch_size": [32, 128],
                         "latent_dim": [16, 48],
                         "num_layers": [2, 4],
-                        "base_channels": [32, 64],  # Can be changed to any value
+                        "base_channels": [48, 80],  # Can be changed to any value
                     },
                 ),
                 num_samples=args.population_size,  # can be hardcoded to the number of trial or some multiple of population_size
                 # max_concurrent_trials=args.population_size,  # args.population_size , # args.concurrency,  ## args.population_size uses all the cores at the sametime
             ),
             param_space={
-                "learning_rate": tune.uniform(1e-5, 1e-3),
+                "learning_rate": tune.choice[(1e-4,1e-3,1e-2)],
                 "batch_size": tune.qrandint(32, 128, 32),
                 "latent_dim": tune.qrandint(16, 48, 8),
                 "num_layers": tune.qrandint(2, 4, 1),
                 "base_channels": tune.qrandint(
-                    32, 64, 8
+                    48, 80, 16
                 ),  # Can be changed to any value
-                "checkpoint_interval": args.perturb_interval,
+                "checkpoint_interval": args.perturb_interval, # tune.choice(["sin", "gelu", "tanh", "none"]),
+                "max_epochs": args.max_epochs,  # Pass max_epochs to config
+                "use_cached_dataset": args.use_cached_dataset,  # important to pass the cached dataset
             },
         )
 
@@ -359,8 +369,8 @@ if __name__ == "__main__":
 
     ## To run the script
     # First time running the experiment:
-    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50  --population-size 100 --concurrency 2  --max-epochs 1000
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4  
     # Running the expermiment when the training, Validation data is already prepared
-    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50  --population-size 100 --concurrency 2  --max-epochs 1000 --use-cached-dataset
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4  --use_cached_dataset
     # Resuming the experiment after stopping it (manually):
-    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 2   --max-epochs 1000 --use-cached-dataset --ray-tune-checkpoint ~/ray_results/Planet_VAE_T1
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4  --use_cached_dataset --ray_tune_checkpoint ~/ray_results/Planet_VAE_T1
