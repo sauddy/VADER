@@ -29,6 +29,7 @@ from ray.tune.schedulers.pb2 import PB2  # PopulationBasedTraining
 from torch.optim import Adam
 from torch.utils.data import DataLoader, random_split
 from tqdm import tqdm
+from python_utils.validate_config import validate_vae_config
 
 
 # Get visible devices from environment or set them
@@ -41,15 +42,12 @@ if not ray.is_initialized():
     ray.init(num_gpus=num_available_gpus)
 
 
-def train_vae_with_tune(config):
-
-    # Create the dataset
+def prepare_datasets(use_cached_dataset=True):
     transform = TransformPipeline()
     dataset = CustomImageDataset(
         base_dir=DATA_PATH, csv_file=LABEL_PATH, transform=transform
     )
 
-    # Save the training, validation, and testing datasets for later use (Optional)
     save_folder = PROCESSED_DATA / "split_data"
     save_folder.mkdir(parents=True, exist_ok=True)
 
@@ -59,43 +57,40 @@ def train_vae_with_tune(config):
         "test": save_folder / "test_dataset.pt",
     }
 
-    # Check if datasets are already saved
-    if (
-        all(path.exists() for path in split_data_paths.values())
-        and config.get("use_cached_dataset", False)
-    ):
-        assert all(k in split_data_paths for k in ("train", "val", "test"))
-        print("INFO: Loading cached datasets.")
+    if all(path.exists() for path in split_data_paths.values()) and use_cached_dataset:
+        print(f"Loading from the cached data")
         train_dataset = torch.load(split_data_paths["train"])
         val_dataset = torch.load(split_data_paths["val"])
         test_dataset = torch.load(split_data_paths["test"])
-        
-        # Get split sizes from loaded datasets
-        train_size = len(train_dataset)
-        val_size = len(val_dataset)
-        test_size = len(test_dataset)
-
     else:
-        print("INFO: Splitting data and saving to disk.")
-
-        # 80% train, 10% val, 10% test split
-        train_size = int(0.1 * len(dataset))
+        print(f"New data SPLIT initiated ")
+        train_size = int(0.1 * len(dataset)) #NOTE update this please
         val_size = int(0.1 * len(dataset))
         test_size = len(dataset) - train_size - val_size
-
-        # Split dataset
         train_dataset, val_dataset, test_dataset = random_split(
             dataset, [train_size, val_size, test_size]
         )
-
-        # Save datasets as .pt files
         torch.save(train_dataset, split_data_paths["train"])
         torch.save(val_dataset, split_data_paths["val"])
         torch.save(test_dataset, split_data_paths["test"])
 
-        print("INFO: Datasets saved as .pt files.")
+    return split_data_paths
 
-    print(f"INFO: Dataset split - Train: {train_size}, Val: {val_size}, Test: {test_size}")
+
+def train_vae_with_tune(config):
+
+    # Added to validate that the config file is consistent
+    try:
+        validate_vae_config(config)
+    except ValueError as e:
+        print(str(e))
+        return {"loss": float("inf")}  # Penalize invalid config
+
+
+    split_data_paths = config["split_data_paths"]
+
+    train_dataset = torch.load(split_data_paths["train"])
+    val_dataset = torch.load(split_data_paths["val"])
 
     # ====== Create DataLoader instances ================
     train_loader = DataLoader(
@@ -115,7 +110,7 @@ def train_vae_with_tune(config):
     # ============ MODEL CONFIGURATION =====================
 
     # Check for existing checkpoint
-    checkpoint = tune.get_checkpoint()
+    checkpoint = train.get_checkpoint()
 
     # Model config extraction
     model_config = {
@@ -244,7 +239,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--population-size",
         type=int,
-        required=True,
         default=100,
         help="Number of parallel trials during PBT",
     )
@@ -252,7 +246,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--concurrency",
         type=int,
-        required=True,
         default=4,
         help="Number of concurent PBT trials to run",
     )
@@ -260,7 +253,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--max_epochs",
         type=int,
-        default=200,
+        default=100,
         help="Maximum number of epochs to run during PBT (for each trial)",
     )
     parser.add_argument(
@@ -270,6 +263,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--use_cached_dataset", action="store_true", default=False)
     args = parser.parse_args()
+
+    split_data_paths = prepare_datasets(use_cached_dataset=args.use_cached_dataset)
 
     # ========= Resource Allocation =============================
 
@@ -329,24 +324,22 @@ if __name__ == "__main__":
                         "batch_size": [32, 128],
                         "latent_dim": [16, 48],
                         "num_layers": [2, 4],
-                        "base_channels": [48, 80],  # Can be changed to any value
+                        "base_channels": [32, 64],  # Can be changed to any value
                     },
                 ),
                 num_samples=args.population_size,  # can be hardcoded to the number of trial or some multiple of population_size
                 # max_concurrent_trials=args.population_size,  # args.population_size , # args.concurrency,  ## args.population_size uses all the cores at the sametime
             ),
             param_space={
-                "learning_rate": tune.choice[(1e-4,1e-3,1e-2)],
+                "learning_rate": tune.choice([1e-4, 1e-3, 1e-2]),
                 "batch_size": tune.qrandint(32, 128, 32),
                 "latent_dim": tune.qrandint(16, 48, 8),
                 "num_layers": tune.qrandint(2, 4, 1),
-                "base_channels": tune.qrandint(
-                    48, 80, 16
-                ),  # Can be changed to any value
-                "checkpoint_interval": args.perturb_interval, # tune.choice(["sin", "gelu", "tanh", "none"]),
-                "max_epochs": args.max_epochs,  # Pass max_epochs to config
-                "use_cached_dataset": args.use_cached_dataset,  # important to pass the cached dataset
-            },
+                "base_channels": tune.qrandint(32, 64, 16),
+                "checkpoint_interval": args.perturb_interval,
+                "max_epochs": args.max_epochs,
+                "split_data_paths": {k: str(v) for k, v in split_data_paths.items()},
+            }
         )
 
     try:
