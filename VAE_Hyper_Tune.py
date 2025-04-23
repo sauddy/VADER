@@ -20,6 +20,7 @@ from nn_utils.loss import loss_function
 from nn_utils.network import VAE_DPNNET
 from python_utils.path import DATA_PATH, LABEL_PATH, PROCESSED_DATA
 from python_utils.constant import device
+from nn_utils.get_loaders import get_the_dataloaders
 
 # from python_utils.constant import get_device
 from python_utils.visual import make_grid, show
@@ -42,70 +43,49 @@ if not ray.is_initialized():
     ray.init(num_gpus=num_available_gpus)
 
 
-def prepare_datasets(use_cached_dataset=True):
-    transform = TransformPipeline()
-    dataset = CustomImageDataset(
-        base_dir=DATA_PATH, csv_file=LABEL_PATH, transform=transform
-    )
-
-    save_folder = PROCESSED_DATA / "split_data"
-    save_folder.mkdir(parents=True, exist_ok=True)
-
-    split_data_paths = {
-        "train": save_folder / "train_dataset.pt",
-        "val": save_folder / "val_dataset.pt",
-        "test": save_folder / "test_dataset.pt",
-    }
-
-    if all(path.exists() for path in split_data_paths.values()) and use_cached_dataset:
-        print(f"Loading from the cached data")
-        train_dataset = torch.load(split_data_paths["train"])
-        val_dataset = torch.load(split_data_paths["val"])
-        test_dataset = torch.load(split_data_paths["test"])
-    else:
-        print(f"New data SPLIT initiated ")
-        train_size = int(0.1 * len(dataset)) #NOTE update this please
-        val_size = int(0.1 * len(dataset))
-        test_size = len(dataset) - train_size - val_size
-        train_dataset, val_dataset, test_dataset = random_split(
-            dataset, [train_size, val_size, test_size]
-        )
-        torch.save(train_dataset, split_data_paths["train"])
-        torch.save(val_dataset, split_data_paths["val"])
-        torch.save(test_dataset, split_data_paths["test"])
-
-    return split_data_paths
-
 
 def train_vae_with_tune(config):
 
-    # Added to validate that the config file is consistent
-    try:
-        validate_vae_config(config)
-    except ValueError as e:
-        print(str(e))
-        return {"loss": float("inf")}  # Penalize invalid config
+    parser = argparse.ArgumentParser()
+    args = parser.parse_args([]) 
+    args.fixed_seed = 42 # Hardcoding the seed for reproducibility
+    args.batch_size = config.get("batch_size", 32)
+
+    train_loader,val_loader, test_loader = get_the_dataloaders(args)
+    print(f)
 
 
-    split_data_paths = config["split_data_paths"]
 
-    train_dataset = torch.load(split_data_paths["train"])
-    val_dataset = torch.load(split_data_paths["val"])
+    # save_folder = PROCESSED_DATA / "split_data"
+    # save_folder.mkdir(parents=True, exist_ok=True)
 
-    # ====== Create DataLoader instances ================
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=config.get("batch_size", 32),
-        shuffle=True,
-        num_workers=0,
-    )
+    # split_data_paths = {
+    #     "train": save_folder / "train_dataset.pt",
+    #     "val": save_folder / "val_dataset.pt",
+    #     "test": save_folder / "test_dataset.pt",
+    # }
 
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=config.get("batch_size", 32),
-        shuffle=False,
-        num_workers=0,
-    )
+    
+    # print("INFO: Loading test and Test data.")
+    # train_dataset = torch.load(split_data_paths["train"])
+    # val_dataset = torch.load(split_data_paths["val"])
+    # # test_dataset = torch.load(split_data_paths["test"])
+   
+
+    # # ====== Create DataLoader instances ================
+    # train_loader = DataLoader(
+    #     train_dataset,
+    #     batch_size=config.get("batch_size", 32),
+    #     shuffle=True,
+    #     num_workers=0,
+    # )
+
+    # val_loader = DataLoader(
+    #     val_dataset,
+    #     batch_size=config.get("batch_size", 32),
+    #     shuffle=False,
+    #     num_workers=0,
+    # )
 
     # ============ MODEL CONFIGURATION =====================
 
@@ -149,7 +129,7 @@ def train_vae_with_tune(config):
                 epoch = checkpoint_dict.get("epoch", 0) + 1
 
     try:
-        max_epochs = config.get("max_epochs", 200)
+        max_epochs = config.get("max_epochs", 100)
         checkpoint_interval = config.get("checkpoint_interval", 5)
 
         while epoch < max_epochs:
@@ -195,6 +175,7 @@ def train_vae_with_tune(config):
             metrics = {
                 "train_mse": train_loss,
                 "val_mse": val_loss,
+                "epoch": epoch,
             }
 
             print(
@@ -264,7 +245,8 @@ if __name__ == "__main__":
     parser.add_argument("--use_cached_dataset", action="store_true", default=False)
     args = parser.parse_args()
 
-    split_data_paths = prepare_datasets(use_cached_dataset=args.use_cached_dataset)
+    # ## Preparing that spliting the data
+    # prepare_datasets()
 
     # ========= Resource Allocation =============================
 
@@ -338,7 +320,6 @@ if __name__ == "__main__":
                 "base_channels": tune.qrandint(32, 64, 16),
                 "checkpoint_interval": args.perturb_interval,
                 "max_epochs": args.max_epochs,
-                "split_data_paths": {k: str(v) for k, v in split_data_paths.items()},
             }
         )
 
