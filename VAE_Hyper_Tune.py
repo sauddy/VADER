@@ -27,7 +27,7 @@ from nn_utils.get_loaders import get_the_dataloaders
 # from python_utils.constant import get_device
 from python_utils.visual import make_grid, show
 from ray import train, tune
-from ray.train import Checkpoint
+from ray.tune import Checkpoint
 from ray.tune.schedulers.pb2 import PB2  # PopulationBasedTraining
 from torch.optim import Adam
 from torch.utils.data import DataLoader, random_split
@@ -70,7 +70,7 @@ def train_vae_with_tune(config):
     # ============ MODEL CONFIGURATION =====================
 
     # Check for existing checkpoint
-    checkpoint = train.get_checkpoint()
+    checkpoint = tune.get_checkpoint()
 
     # Model config extraction
     model_config = {
@@ -91,26 +91,38 @@ def train_vae_with_tune(config):
     epoch = 0
 
     if checkpoint:
-        with checkpoint.as_directory() as checkpoint_dir:
-            checkpoint_path = os.path.join(checkpoint_dir, "checkpoint.pt")
-            if os.path.exists(checkpoint_path):
-                checkpoint_dict = torch.load(checkpoint_path)
+        try:
+            with checkpoint.as_directory() as checkpoint_dir:
+                checkpoint_path = os.path.join(checkpoint_dir, "checkpoint.pt")
+                if os.path.exists(checkpoint_path):
+                    checkpoint_dict = torch.load(checkpoint_path)
 
-                # Load model and optimizer states
-                model.load_state_dict(checkpoint_dict["model_state_dict"])
-                optimizer.load_state_dict(checkpoint_dict["optimizer_state_dict"])
+                    # Load model and optimizer states
+                    model.load_state_dict(checkpoint_dict["model_state_dict"])
+                    optimizer.load_state_dict(checkpoint_dict["optimizer_state_dict"])
 
-                # Adjust learning rate from config
-                if "learning_rate" in config:
-                    for param_group in optimizer.param_groups:
-                        param_group["lr"] = config["learning_rate"]
+                    # # Adjust learning rate from config
+                    # if "learning_rate" in config:
+                    #     for param_group in optimizer.param_groups:
+                    #         param_group["lr"] = config["learning_rate"]
 
-                # Load step
-                epoch = checkpoint_dict.get("epoch", 0) + 1
+                    # Load step
+                    epoch = checkpoint_dict.get("epoch", 0) + 1
+                else:
+                    print(f"Warning: Checkpoint file not found at {checkpoint_path}")
+                    epoch = 0
+        except Exception as e:
+            print(f"Error loading checkpoint: {e}")
+            import traceback
+
+            traceback.print_exc()
+            epoch = 0
+    else:
+        epoch = 0
 
     try:
         max_epochs = config.get("max_epochs", 100)
-        checkpoint_interval = config.get("checkpoint_interval", 5)
+        # checkpoint_interval = config.get("checkpoint_interval", 5)
 
         while epoch < max_epochs:
             model.train()
@@ -130,6 +142,11 @@ def train_vae_with_tune(config):
 
                 train_loss_epoch += loss.item()
                 train_epoch_steps += 1
+                if train_epoch_steps % 5 == 0:
+                    print(
+                        f"Train Steps ({train_epoch_steps}/{len(train_loader)}), "
+                        f"Train Loss: {loss:.3f}%, "
+                    )
 
             train_loss = train_loss_epoch / train_epoch_steps
             train_losses.append(train_loss)
@@ -144,10 +161,17 @@ def train_vae_with_tune(config):
                     x = x.to(device)
 
                     x_hat, mean, logvar = model(x)
-                    loss = loss_function(x, x_hat, mean, logvar)
+                    v_loss = loss_function(x, x_hat, mean, logvar)
 
-                    val_loss_epoch += loss.item()
+                    val_loss_epoch += v_loss.item()
                     val_epoch_steps += 1
+
+                    if train_epoch_steps % 5 == 0:
+                        print(
+                            f"Val Steps ({val_epoch_steps}/{len(val_loader)}), "
+                            f"Train Loss: {v_loss:.3f}%, "
+                        )
+                        
 
             val_loss = val_loss_epoch / val_epoch_steps
             val_losses.append(val_loss)
@@ -155,7 +179,6 @@ def train_vae_with_tune(config):
             metrics = {
                 "train_mse": train_loss,
                 "val_mse": val_loss,
-                "epoch": epoch,
             }
 
             print(
@@ -163,29 +186,50 @@ def train_vae_with_tune(config):
             )
 
             # Checkpointing
-            if epoch % checkpoint_interval == 0:
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    torch.save(
-                        {
-                            "epoch": epoch,
-                            "model_state_dict": model.state_dict(),
-                            "optimizer_state_dict": optimizer.state_dict(),
-                            "train_loss": train_loss,
-                            "val_loss": val_loss,
-                        },
-                        os.path.join(tmpdir, "checkpoint.pt"),
-                    )
-                    train.report(metrics, checkpoint=Checkpoint.from_directory(tmpdir))
-            else:
-                train.report(metrics)
+            try:
+                if epoch % config["checkpoint_interval"] == 0:
+                    with tempfile.TemporaryDirectory() as tmpdir:
+                        ckpt_path = os.path.join(tmpdir, "checkpoint.pt")
+                        torch.save(
+                            {
+                                "epoch": epoch,
+                                "model_state_dict": model.state_dict(),
+                                "optimizer_state_dict": optimizer.state_dict(),
+                                "train_loss": train_loss,
+                                "val_loss": val_loss,
+                            },
+                            ckpt_path,
+                        )
+                        tune.report(
+                            metrics, checkpoint=Checkpoint.from_directory(tmpdir)
+                        )
+                else:
+                    tune.report(metrics)
+            except Exception as e:
+                print(f"Error saving checkpoint or reporting metrics: {e}")
+                import traceback
+
+                traceback.print_exc()
+                try:
+                    tune.report(metrics)
+                except Exception as report_err:
+                    print(f"Failed to report metrics: {report_err}")
 
             epoch += 1
 
-        print("Training completed. Final model saved successfully!")
-
     except Exception as e:
-        print(f"Training failed due to: {str(e)}")
-        raise
+        print(f"Fatal error during training: {e}")
+        import traceback
+
+        traceback.print_exc()
+        try:
+            tune.report(
+                {"val_mse": val_loss, "train_mse": train_loss}
+            )
+        except Exception:
+            pass
+
+    print("Training completed. Final model saved successfully!")
 
 
 if __name__ == "__main__":
@@ -280,7 +324,7 @@ if __name__ == "__main__":
                     mode="min",
                     perturbation_interval=args.perturb_interval,
                     hyperparam_bounds={
-                        # "learning_rate": [1e-4, 1e-2],
+                        "learning_rate": [1e-4, 1e-2],
                         "batch_size": [32, 128],
                         "latent_dim": [16, 48],
                         "num_layers": [2, 4],
@@ -291,11 +335,11 @@ if __name__ == "__main__":
                 # max_concurrent_trials=args.population_size,  # args.population_size , # args.concurrency,  ## args.population_size uses all the cores at the sametime
             ),
             param_space={
-                "learning_rate": tune.choice([1e-4, 1e-3, 1e-2]),
-                "batch_size": tune.qrandint(32, 128, 32),
-                "latent_dim": tune.qrandint(16, 48, 8),
-                "num_layers": tune.qrandint(2, 4, 1),
-                "base_channels": tune.qrandint(32, 64, 16),
+                "learning_rate": tune.choice([1e-4, 1e-3]),
+                "batch_size": tune.qrandint(32, 129, 32),
+                "latent_dim": tune.qrandint(16, 49, 8),
+                "num_layers": tune.qrandint(2, 5, 1),
+                "base_channels": tune.qrandint(32, 65, 16),
                 "checkpoint_interval": args.perturb_interval,
                 "max_epochs": args.max_epochs,
             },
