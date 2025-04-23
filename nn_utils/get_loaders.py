@@ -14,7 +14,7 @@ def get_the_dataloaders(args):
         split="train",
         transform=transform,
         seed=args.fixed_seed,
-        npz_path=args.train_npz,  # Use cached path
+        # npz_path=getattr(args, "train_npz", None), # Use cached path
     )
     val_dataset = CustomImageDataset(
         base_dir=DATA_PATH,
@@ -22,7 +22,7 @@ def get_the_dataloaders(args):
         split="val",
         transform=transform,
         seed=args.fixed_seed,
-        npz_path=args.val_npz,
+        # npz_path=getattr(args, "val_npz", None),
     )
     test_dataset = CustomImageDataset(
         base_dir=DATA_PATH,
@@ -30,7 +30,7 @@ def get_the_dataloaders(args):
         split="test",
         transform=transform,
         seed=args.fixed_seed,
-        npz_path=args.test_npz,
+        # npz_path=getattr(args, "test_npz", None),
     )
 
     # ====== Create DataLoader instances ================

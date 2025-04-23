@@ -6,6 +6,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 from tqdm import tqdm
 import os
+from python_utils.path import PROCESSED_DATA
 
 
 class CustomImageDataset(Dataset):
@@ -17,34 +18,34 @@ class CustomImageDataset(Dataset):
         transform=None,
         seed=42,
         max_index=700,
-        num_images_per_folder=30,
-        npz_path=None, 
+        num_images_per_folder=30
     ):
         self.base_dir = Path(base_dir)
         self.csv_file = csv_file
         self.split = split
         self.transform = transform
+        self.seed = seed
+        self.max_index = max_index
+        self.num_images_per_folder = num_images_per_folder
 
-        if npz_path and os.path.exists(npz_path):
-            print(f"Loading cached split from {npz_path}")
-            data = np.load(npz_path, allow_pickle=True)
+        # Define default path
+        self.npz_path = PROCESSED_DATA / f"cached_{split}_split.npz"
+
+        if self.npz_path.exists():
+            print(f"Loading cached split from {self.npz_path}")
+            data = np.load(self.npz_path, allow_pickle=True)
             self.images = data["images"]
             self.labels = data["labels"]
         else:
-            self.csv_file = csv_file
-            self.seed = seed
-            self.max_index = max_index
-            self.num_images_per_folder = num_images_per_folder
-
+            print(f"No cached split found for {split}. Generating new split...")
             random.seed(self.seed)
             np.random.seed(self.seed)
 
             self.images, self.labels = self._load_images_and_labels()
             self._create_split()
 
-            if npz_path:
-                np.savez_compressed(npz_path, images=self.images, labels=self.labels)
-                print(f"Saved split to {npz_path}")
+            np.savez_compressed(self.npz_path, images=self.images, labels=self.labels)
+            print(f"Saved split to {self.npz_path}")
 
     def _load_images_and_labels(self):
         images = []
