@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 import psutil
 import ray
-import ray.data
 import torch
 from nn_utils.customer_loader import CustomImageDataset
 from nn_utils.image_transform import TransformPipeline
@@ -24,16 +23,12 @@ from python_utils.path import DATA_PATH, LABEL_PATH, PROCESSED_DATA
 from python_utils.constant import device
 from nn_utils.get_loaders import get_the_dataloaders
 
-# from python_utils.constant import get_device
-from python_utils.visual import make_grid, show
 from ray import train, tune
 from ray.tune import Checkpoint
 from ray.tune.schedulers.pb2 import PB2  # PopulationBasedTraining
 from torch.optim import Adam
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader
 from tqdm import tqdm
-from python_utils.validate_config import validate_vae_config
-
 
 # Get visible devices from environment or set them
 visible_gpus = os.environ.get("CUDA_VISIBLE_DEVICES", "")
@@ -62,6 +57,11 @@ def train_vae_with_tune(config):
     args = parser.parse_args([])
     args.fixed_seed = 42  # Hardcoding the seed for reproducibility
     args.batch_size = config.get("batch_size", 32)
+
+
+    args.train_npz = PROCESSED_DATA / "cached_train_split.npz"
+    args.val_npz =   PROCESSED_DATA/ "cached_val_split.npz"
+    args.test_npz =  PROCESSED_DATA/ "cached_test_split.npz"
 
     # set_seed(args.fixed_seed)
 
@@ -166,7 +166,7 @@ def train_vae_with_tune(config):
                     val_loss_epoch += v_loss.item()
                     val_epoch_steps += 1
 
-                    if train_epoch_steps % 5 == 0:
+                    if val_epoch_steps % 5 == 0:
                         print(
                             f"Val Steps ({val_epoch_steps}/{len(val_loader)}), "
                             f"Train Loss: {v_loss:.3f}%, "
@@ -258,7 +258,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--max_epochs",
         type=int,
-        default=100,
+        default=200,
         help="Maximum number of epochs to run during PBT (for each trial)",
     )
     parser.add_argument(

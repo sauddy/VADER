@@ -5,6 +5,7 @@ import pandas as pd
 from PIL import Image
 from torch.utils.data import Dataset
 from tqdm import tqdm
+import os
 
 
 class CustomImageDataset(Dataset):
@@ -17,24 +18,33 @@ class CustomImageDataset(Dataset):
         seed=42,
         max_index=700,
         num_images_per_folder=30,
+        npz_path=None, 
     ):
         self.base_dir = Path(base_dir)
         self.csv_file = csv_file
         self.split = split
         self.transform = transform
-        self.seed = seed
-        self.max_index = max_index
-        self.num_images_per_folder = num_images_per_folder
 
-        # Fix seed
-        random.seed(self.seed)
-        np.random.seed(self.seed)
+        if npz_path and os.path.exists(npz_path):
+            print(f"Loading cached split from {npz_path}")
+            data = np.load(npz_path, allow_pickle=True)
+            self.images = data["images"]
+            self.labels = data["labels"]
+        else:
+            self.csv_file = csv_file
+            self.seed = seed
+            self.max_index = max_index
+            self.num_images_per_folder = num_images_per_folder
 
-        # Load and filter image paths and labels
-        self.images, self.labels = self._load_images_and_labels()
+            random.seed(self.seed)
+            np.random.seed(self.seed)
 
-        # Split data reproducibly
-        self._create_split()
+            self.images, self.labels = self._load_images_and_labels()
+            self._create_split()
+
+            if npz_path:
+                np.savez_compressed(npz_path, images=self.images, labels=self.labels)
+                print(f"Saved split to {npz_path}")
 
     def _load_images_and_labels(self):
         images = []
@@ -68,7 +78,8 @@ class CustomImageDataset(Dataset):
 
         return images, labels
 
-    def _create_split(self, train_ratio=0.8, val_ratio=0.1):
+    # def _create_split(self, train_ratio=0.8, val_ratio=0.1):
+    def _create_split(self, train_ratio=0.01, val_ratio=0.01):
         combined = list(zip(self.images, self.labels))
         random.seed(self.seed)  # Ensure split reproducibility
         random.shuffle(combined)
