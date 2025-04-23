@@ -8,6 +8,8 @@ import argparse
 import os
 import tempfile
 from pathlib import Path
+import random
+import numpy as np
 
 import pandas as pd
 import psutil
@@ -43,49 +45,27 @@ if not ray.is_initialized():
     ray.init(num_gpus=num_available_gpus)
 
 
+# Set random seed for reproducibility
+def set_seed(seed_value):
+    torch.manual_seed(seed_value)
+    np.random.seed(seed_value)
+    random.seed(seed_value)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed_value)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
 
 def train_vae_with_tune(config):
 
     parser = argparse.ArgumentParser()
-    args = parser.parse_args([]) 
-    args.fixed_seed = 42 # Hardcoding the seed for reproducibility
+    args = parser.parse_args([])
+    args.fixed_seed = 42  # Hardcoding the seed for reproducibility
     args.batch_size = config.get("batch_size", 32)
 
-    train_loader,val_loader, test_loader = get_the_dataloaders(args)
-    print(f)
+    # set_seed(args.fixed_seed)
 
-
-
-    # save_folder = PROCESSED_DATA / "split_data"
-    # save_folder.mkdir(parents=True, exist_ok=True)
-
-    # split_data_paths = {
-    #     "train": save_folder / "train_dataset.pt",
-    #     "val": save_folder / "val_dataset.pt",
-    #     "test": save_folder / "test_dataset.pt",
-    # }
-
-    
-    # print("INFO: Loading test and Test data.")
-    # train_dataset = torch.load(split_data_paths["train"])
-    # val_dataset = torch.load(split_data_paths["val"])
-    # # test_dataset = torch.load(split_data_paths["test"])
-   
-
-    # # ====== Create DataLoader instances ================
-    # train_loader = DataLoader(
-    #     train_dataset,
-    #     batch_size=config.get("batch_size", 32),
-    #     shuffle=True,
-    #     num_workers=0,
-    # )
-
-    # val_loader = DataLoader(
-    #     val_dataset,
-    #     batch_size=config.get("batch_size", 32),
-    #     shuffle=False,
-    #     num_workers=0,
-    # )
+    train_loader, val_loader, test_loader = get_the_dataloaders(args)
 
     # ============ MODEL CONFIGURATION =====================
 
@@ -242,11 +222,9 @@ if __name__ == "__main__":
         type=str,
         help="Path to a previous ray tune experiment that should be resumed",
     )
-    parser.add_argument("--use_cached_dataset", action="store_true", default=False)
     args = parser.parse_args()
 
-    # ## Preparing that spliting the data
-    # prepare_datasets()
+    # Seed for reproducibility
 
     # ========= Resource Allocation =============================
 
@@ -320,7 +298,7 @@ if __name__ == "__main__":
                 "base_channels": tune.qrandint(32, 64, 16),
                 "checkpoint_interval": args.perturb_interval,
                 "max_epochs": args.max_epochs,
-            }
+            },
         )
 
     try:
@@ -343,8 +321,6 @@ if __name__ == "__main__":
 
     ## To run the script
     # First time running the experiment:
-    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4  
-    # Running the expermiment when the training, Validation data is already prepared
-    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4  --use_cached_dataset
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4
     # Resuming the experiment after stopping it (manually):
-    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4  --use_cached_dataset --ray_tune_checkpoint ~/ray_results/Planet_VAE_T1
+    # python VAE_Hyper_Tune.py --experiment "Planet_VAE_T1" --perturb-interval 50 --population-size 100 --concurrency 4  --ray_tune_checkpoint ~/ray_results/Planet_VAE_T1
