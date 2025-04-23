@@ -177,7 +177,8 @@ if __name__ == "__main__":
 
     # ====== OPTIONAL ======
     # This part if for sanity check
-    test_split_reproducibility(args)
+    # test_split_reproducibility(args)
+    test_split_reproducibility(num_runs=3)
     # Check the first batch of images
     train_batch = next(iter(train_loader))
     images, labels = train_batch
