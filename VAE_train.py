@@ -1,17 +1,31 @@
 import os
+import argparse
+import random
 
 import numpy as np
 import torch
-from nn_utils.customer_loader import CustomImageDataset
-from nn_utils.image_transform import TransformPipeline
+
 from nn_utils.loss import loss_function
 from nn_utils.network import ImprovedVAE
-from python_utils.constant import get_device
-from python_utils.path import DATA_PATH, LABEL_PATH, SAVED_MODEL_PATH
+from python_utils.constant import device
+from python_utils.path import SAVED_MODEL_PATH
 from python_utils.visual import make_grid, show
 from torch.optim import Adam
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
+from nn_utils.get_loaders import get_the_dataloaders
+from python_utils.sanity_check import test_split_reproducibility
+
+
+# Set random seed for reproducibility
+def set_seed(seed_value):
+    torch.manual_seed(seed_value)
+    np.random.seed(seed_value)
+    random.seed(seed_value)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed_value)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
 
 
 def train_vae(
@@ -124,73 +138,76 @@ def train_vae(
     return latent_means, latent_logvars, labels_list
 
 
-if __name__ == "__main__":
+def get_args():
 
-    target_directory = DATA_PATH
-    # Specify the path to your folder and CSV file
-    path = target_directory  # Adjust this path to your dataset folder
-    csv_file = LABEL_PATH
-
-    # Create the dataset
-    transform = TransformPipeline()
-    dataset = CustomImageDataset(base_dir=path, csv_file=csv_file, transform=transform)
-
-    # Split dataset into train and test sets
-    train_size = int(0.9 * len(dataset))
-    test_size = len(dataset) - train_size
-    train_dataset, test_dataset = torch.utils.data.random_split(
-        dataset, [train_size, test_size]
+    parser = argparse.ArgumentParser(
+        description="Train the VAE Model on the PPD dataset"
     )
 
-    # Hyperparameters:
-    learning_rate = 1e-3
-    epochs = 150
-    batch_size = 32  # Adjust based on your GPU/CPU memory
-    saving_checkpoint_int = 10
-    # Create DataLoader instances
-    train_loader = DataLoader(
-        train_dataset, batch_size=batch_size, shuffle=True, num_workers=0
-    )  # Set num_workers to 0
-    test_loader = DataLoader(
-        test_dataset, batch_size=batch_size, shuffle=False, num_workers=0
-    )  # Set num_workers to 0
+    # =========== Parser Selections =============
 
-    # ## This part if for sanity check
-    # # Check the first batch of images
-    # dataiter = iter(train_loader)
-    # images, labels = next(dataiter)
-    # print(f"shape of the labels {labels.shape}")
+    parser.add_argument(
+        "--lr", type=float, default=0.001, help="Learing rate default (1e-3)"
+    )
+    parser.add_argument(
+        "--batch_size", type=int, default=32, help="Batch Size- default is 32"
+    )
+    parser.add_argument(
+        "--fixed_seed",
+        type=int,
+        default=42,
+        help="Fixed seed for reproducibility default 42",
+    )
+    parser.add_argument(
+        "--epochs", type=int, default=150, help="Training epochs, default to 150"
+    )
+    return parser.parse_args()
 
-    # # Visualize the first batch of images
+
+if __name__ == "__main__":
+
+    args = get_args()
+
+    # Seed for reproducibility
+    set_seed(args.fixed_seed)
+
+    # ======== DATA Loader ==================
+
+    train_loader, val_loader, test_loader = get_the_dataloaders(args)
+
+    # ====== OPTIONAL ======
+    # This part if for sanity check
+    test_split_reproducibility(args)
+    # Check the first batch of images
+    train_batch = next(iter(train_loader))
+    images, labels = train_batch
+    print(f"Train batch - images: {images.shape}, labels: {labels.shape}")
+    # Visualize the first batch of images
     # show(make_grid(images), labels)
 
+    # Initialize the model and send to device
+    model = ImprovedVAE(image_channels=3, latent_dim=32).to(device)
 
-### Device Configuration
-device = get_device()
+    # Optimizer setup
+    optimizer = Adam(model.parameters(), lr=args.lr)
+    saving_checkpoint_int = 10
+    # Assuming train_loader and test_loader are defined elsewhere
+    latent_means, latent_logvars, labels = train_vae(
+        model,
+        train_loader,
+        test_loader,
+        optimizer,
+        args.epochs,
+        device,
+        checkpoint_dir=SAVED_MODEL_PATH / "checkpoints",
+        save_every=saving_checkpoint_int,
+    )
 
-# Initialize the model and send to device
-model = ImprovedVAE(image_channels=3, latent_dim=32).to(device)
+    # Folder to save the VAE outputs for later use
+    VAE_OUTPUTS = SAVED_MODEL_PATH / "VAE_outputs/"
+    VAE_OUTPUTS.mkdir(parents=True, exist_ok=True)
 
-# Optimizer setup
-optimizer = Adam(model.parameters(), lr=learning_rate)
-
-# Assuming train_loader and test_loader are defined elsewhere
-latent_means, latent_logvars, labels = train_vae(
-    model,
-    train_loader,
-    test_loader,
-    optimizer,
-    epochs,
-    device,
-    checkpoint_dir=SAVED_MODEL_PATH / "checkpoints",
-    save_every=saving_checkpoint_int,
-)
-
-# Folder to save the VAE outputs for later use
-VAE_OUTPUTS = SAVED_MODEL_PATH / "VAE_outputs/"
-VAE_OUTPUTS.mkdir(parents=True, exist_ok=True)
-
-# Saving latent means and variances to disk
-np.save(VAE_OUTPUTS / "latent_means.npy", latent_means)
-np.save(VAE_OUTPUTS / "latent_logvars.npy", latent_logvars)
-np.save(VAE_OUTPUTS / "labels.npy", labels)
+    # Saving latent means and variances to disk
+    np.save(VAE_OUTPUTS / "latent_means.npy", latent_means)
+    np.save(VAE_OUTPUTS / "latent_logvars.npy", latent_logvars)
+    np.save(VAE_OUTPUTS / "labels.npy", labels)
