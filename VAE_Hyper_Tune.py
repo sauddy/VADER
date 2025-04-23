@@ -40,16 +40,6 @@ if not ray.is_initialized():
     ray.init(num_gpus=num_available_gpus)
 
 
-# Set random seed for reproducibility
-def set_seed(seed_value):
-    torch.manual_seed(seed_value)
-    np.random.seed(seed_value)
-    random.seed(seed_value)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed_value)
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
-
 
 def train_vae_with_tune(config):
 
@@ -57,13 +47,7 @@ def train_vae_with_tune(config):
     args = parser.parse_args([])
     args.fixed_seed = 42  # Hardcoding the seed for reproducibility
     args.batch_size = config.get("batch_size", 32)
-
-
-    args.train_npz = PROCESSED_DATA / "cached_train_split.npz"
-    args.val_npz =   PROCESSED_DATA/ "cached_val_split.npz"
-    args.test_npz =  PROCESSED_DATA/ "cached_test_split.npz"
-
-    # set_seed(args.fixed_seed)
+    
 
     train_loader, val_loader, test_loader = get_the_dataloaders(args)
 
@@ -145,7 +129,7 @@ def train_vae_with_tune(config):
                 if train_epoch_steps % 5 == 0:
                     print(
                         f"Train Steps ({train_epoch_steps}/{len(train_loader)}), "
-                        f"Train Loss: {loss:.3f}%, "
+                        f"Train Loss: {loss:.3f}, "
                     )
 
             train_loss = train_loss_epoch / train_epoch_steps
@@ -169,7 +153,7 @@ def train_vae_with_tune(config):
                     if val_epoch_steps % 5 == 0:
                         print(
                             f"Val Steps ({val_epoch_steps}/{len(val_loader)}), "
-                            f"Train Loss: {v_loss:.3f}%, "
+                            f"Train Loss: {v_loss:.3f}, "
                         )
                         
 
