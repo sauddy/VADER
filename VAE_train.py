@@ -27,6 +27,8 @@ def set_seed(seed_value):
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
 
+def test_func():
+    pass
 
 def train_vae(
     model,
