@@ -17,9 +17,9 @@ class CustomImageDataset(Dataset):
         split="train",
         transform=None,
         seed=42,
-        verbose = True, # Print the cached data
+        verbose=True,  # Print the cached data
         max_index=700,
-        num_images_per_folder=30
+        num_images_per_folder=30,
     ):
         self.base_dir = Path(base_dir)
         self.csv_file = csv_file
@@ -27,15 +27,15 @@ class CustomImageDataset(Dataset):
         self.transform = transform
         self.seed = seed
         self.max_index = max_index
-        self.num_images_per_folder = num_images_per_folder,
+        self.num_images_per_folder = num_images_per_folder
         self.verbose = verbose
 
         # Define default path
         self.npz_path = PROCESSED_DATA / f"cached_{split}_split.npz"
 
         if self.npz_path.exists():
-            if self.verbose:
-                print(f"Loading cached split from {self.npz_path}")
+            # if self.verbose:
+            # print(f"Loading cached split from {self.npz_path}")
             data = np.load(self.npz_path, allow_pickle=True)
             self.images = data["images"]
             self.labels = data["labels"]
@@ -58,7 +58,7 @@ class CustomImageDataset(Dataset):
         for _, row in tqdm(
             labels_df.iterrows(), total=len(labels_df), desc="Loading data"
         ):
-            index = int(row["Index"])
+            index = int(row["Index"] + 1)
             if index > self.max_index:
                 continue
 
@@ -68,21 +68,22 @@ class CustomImageDataset(Dataset):
                 print(f"Subfolder {subfolder} does not exist, skipping.")
                 continue
 
+            # Get list of image files
             image_files = (
                 list(subfolder.glob("*.png"))
                 + list(subfolder.glob("*.jpg"))
                 + list(subfolder.glob("*.jpeg"))
             )
-            selected = random.sample(
-                image_files, min(len(image_files), self.num_images_per_folder)
-            )
 
+            # Sample images
+            num_to_sample = min(len(image_files), self.num_images_per_folder)
+            selected = random.sample(image_files, num_to_sample)
             images.extend(selected)
             labels.extend([label] * len(selected))
 
         return images, labels
 
-    def _create_split(self, train_ratio=0.8, val_ratio=0.1): 
+    def _create_split(self, train_ratio=0.8, val_ratio=0.1):
         combined = list(zip(self.images, self.labels))
         random.seed(self.seed)  # Ensure split reproducibility
         random.shuffle(combined)
