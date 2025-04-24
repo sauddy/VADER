@@ -82,8 +82,7 @@ class CustomImageDataset(Dataset):
 
         return images, labels
 
-    # def _create_split(self, train_ratio=0.8, val_ratio=0.1):
-    def _create_split(self, train_ratio=0.01, val_ratio=0.01):
+    def _create_split(self, train_ratio=0.8, val_ratio=0.1): 
         combined = list(zip(self.images, self.labels))
         random.seed(self.seed)  # Ensure split reproducibility
         random.shuffle(combined)
