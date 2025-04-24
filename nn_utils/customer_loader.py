@@ -17,6 +17,7 @@ class CustomImageDataset(Dataset):
         split="train",
         transform=None,
         seed=42,
+        verbose = True, # Print the cached data
         max_index=700,
         num_images_per_folder=30
     ):
@@ -26,13 +27,15 @@ class CustomImageDataset(Dataset):
         self.transform = transform
         self.seed = seed
         self.max_index = max_index
-        self.num_images_per_folder = num_images_per_folder
+        self.num_images_per_folder = num_images_per_folder,
+        self.verbose = verbose
 
         # Define default path
         self.npz_path = PROCESSED_DATA / f"cached_{split}_split.npz"
 
         if self.npz_path.exists():
-            print(f"Loading cached split from {self.npz_path}")
+            if self.verbose:
+                print(f"Loading cached split from {self.npz_path}")
             data = np.load(self.npz_path, allow_pickle=True)
             self.images = data["images"]
             self.labels = data["labels"]

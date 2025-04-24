@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from nn_utils.loss import loss_function
-from nn_utils.network import ImprovedVAE
+from model.network import ImprovedVAE
 from python_utils.constant import device
 from python_utils.path import SAVED_MODEL_PATH
 from python_utils.visual import make_grid, show
@@ -173,7 +173,7 @@ if __name__ == "__main__":
 
     # ======== DATA Loader ==================
 
-    train_loader, val_loader, test_loader = get_the_dataloaders(args)
+    train_loader, val_loader, test_loader = get_the_dataloaders(args,verbose=False)
 
     # ====== OPTIONAL ======
     # This part if for sanity check

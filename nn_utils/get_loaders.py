@@ -5,7 +5,7 @@ import torch
 from torch.utils.data import DataLoader
 
 
-def get_the_dataloaders(args):
+def get_the_dataloaders(args,verbose=True):
     # Create the dataset
     transform = TransformPipeline()
     train_dataset = CustomImageDataset(
@@ -14,7 +14,7 @@ def get_the_dataloaders(args):
         split="train",
         transform=transform,
         seed=args.fixed_seed,
-        # npz_path=getattr(args, "train_npz", None), # Use cached path
+        verbose = verbose
     )
     val_dataset = CustomImageDataset(
         base_dir=DATA_PATH,
@@ -22,7 +22,7 @@ def get_the_dataloaders(args):
         split="val",
         transform=transform,
         seed=args.fixed_seed,
-        # npz_path=getattr(args, "val_npz", None),
+        verbose = verbose
     )
     test_dataset = CustomImageDataset(
         base_dir=DATA_PATH,
@@ -30,7 +30,7 @@ def get_the_dataloaders(args):
         split="test",
         transform=transform,
         seed=args.fixed_seed,
-        # npz_path=getattr(args, "test_npz", None),
+        verbose = verbose
     )
 
     # ====== Create DataLoader instances ================
