@@ -258,7 +258,7 @@ if __name__ == "__main__":
 
     # Dynamically adjust GPU allocation per trial
     if num_available_gpus > 1:
-        gpu_per_trial = 1  # One GPU per trial
+        gpu_per_trial = max(1, num_available_gpus // args.concurrency)  # One GPU per trial
     else:
         trials_per_gpu = 2
         gpu_per_trial = (
