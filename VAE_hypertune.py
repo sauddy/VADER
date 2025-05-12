@@ -310,7 +310,8 @@ if __name__ == "__main__":
                     },
                 ),
                 num_samples=args.population_size,  # can be hardcoded to the number of trial or some multiple of population_size
-            ),
+                max_concurrent_trials=args.concurrency, # Max number of trail each runs
+            ), 
             param_space={
                 "learning_rate": tune.choice([1e-4, 1e-3]),
                 "batch_size": tune.qrandint(32, 129, 32),
